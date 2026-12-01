@@ -19,6 +19,7 @@ from .acceptance import (AcceptanceBlocked, freeze_contract, initialize,
                           record as acceptance_record, run_preflight,
                           summarize, verify_cleanup)
 from .config import SUPPORTED_NPU_PLATFORMS, runtime
+from .readiness import StartupLogGuard
 from .evaluation import evaluate, headers, smoke_request, validate_samples
 from .store import RunLock, append_json, experiment, inside, read_json, rows, state, utc, write_json
 
@@ -290,7 +291,9 @@ def run_experiment(root, model, run_id, *, after_evaluation=None, keep_ready=Fal
                            "ipc_directory": env['VLLM_RPC_BASE_PATH'], "keep_ready": keep_ready,
                            "service_uid": c["service"].get("uid")})
                 deadline = time.monotonic() + c["service"].get("ready_timeout", 1800)
+                startup_log = StartupLogGuard(run / "logs" / "service.log")
                 while True:
+                    startup_log.check()
                     if process.poll() is not None:
                         raise RuntimeError(f"service exited during load: {process.returncode}")
                     try:
