@@ -335,3 +335,72 @@ def test_continue_raises_exact_permanent_run_response(driver,monkeypatch):
  with pytest.raises(RuntimeError,match='published tracked snapshot') as caught:
   driver.continue_after_start({}, {})
  assert 'RuntimeError' in str(caught.value) and detail in str(caught.value)
+
+
+def test_opt_in_external_finalizer_receives_identity_bound_cleanup(driver,monkeypatch):
+ driver.settings['finalize_mode']='finalize'
+ experiment=driver.project/'runs/current/experiment'
+ experiment.mkdir(parents=True)
+ entries={'producer':{'request_id':'producer-rid','host':driver.hosts['producer'],'job':'producer-job'},
+          'consumer':{'request_id':'consumer-rid','host':driver.hosts['consumer'],'job':'consumer-job'}}
+ evidence={'producer':{'experiment':str(experiment)},'consumer':{'experiment':str(experiment)}}
+ intent={'request_id':'eval-rid','host':driver.hosts['producer'],'job':'eval-job'}
+ cleanup={'producer':{'verified':True},'consumer':{'verified':True},
+          '_status':{'all_jobs_exited':True}}
+ requests=driver.task/'fleet/requests';responses=driver.task/'fleet/responses'
+ requests.mkdir(parents=True);responses.mkdir(parents=True)
+ submitted=[]
+ monkeypatch.setattr(M.R,'fleet_submit',lambda *args,**kwargs:submitted.append(args))
+ response={'state.json':{'status':'exited','exit':0},
+           'result.json':{'status':'ACCEPTANCE_REFRESHED','acceptance_refreshed':True,
+                          'model_started':False}}
+ observed={'response':response,'response_path':'finalizer-status.json'}
+ def observe(*args,**kwargs):
+  response['result.json'].update(experiment=str(experiment),request_id=submitted[0][2])
+  return observed
+ monkeypatch.setattr(M.R,'fleet_job_status',observe)
+ monkeypatch.setattr(M.C,'_complete_file',lambda *args,**kwargs:True)
+ result=driver._run_external_finalizer(entries,evidence,intent,
+                                       {'exit':0,'response_path':'eval-status.json'},cleanup)
+ assert result['status']=='completed' and result['result']['acceptance_refreshed'] is True
+ assert len(submitted)==1
+ payload=json.loads(submitted[0][-1][0])
+ assert payload['mode']=='finalize' and payload['experiment']==str(experiment)
+ assert payload['cleanup_receipt']['_status']==cleanup['_status']
+ assert all(payload['cleanup_receipt'][r]['verified'] for r in entries)
+ assert payload['evaluator_receipt']['response_path']=='eval-status.json'
+
+
+def test_external_finalizer_is_disabled_by_default(driver,monkeypatch):
+ result=driver._run_external_finalizer({}, {}, {}, {}, {})
+ assert result=={'status':'not_configured','model_started':False}
+
+
+def test_successful_evaluator_reaches_cleanup_without_timeout(driver,monkeypatch):
+ intent={'request_id':'eval-final','host':driver.hosts['producer'],'job':'eval-final',
+         'script':driver.script,'devices':[],'args':[]}
+ (driver.task/'AUTONOMOUS_EVALUATOR_INTENT.json').write_text(json.dumps(intent))
+ monkeypatch.setattr(driver,'_check_request',lambda value: {'submitted':True})
+ response={'state.json':{'status':'exited','exit':0},'result.json':{'protocol_pass':True}}
+ monkeypatch.setattr(M.R,'fleet_job_status',lambda *a,**k:{'response':response,'response_path':'eval-proof'})
+ monkeypatch.setattr(M.C,'_complete_file',lambda *a,**k:True)
+ cleanup={'_status':{'all_jobs_exited':True}}
+ monkeypatch.setattr(driver,'_cleanup',lambda entries:cleanup)
+ result=driver.continue_after_start({}, {})
+ assert result['exit']==0 and result['cleanup']==cleanup
+ assert result['finalization']['status']=='not_configured'
+
+
+def test_finalizer_rejects_unfinished_cleanup_before_submission(driver,monkeypatch):
+ driver.settings['finalize_mode']='finalize'
+ evidence={'producer':{'experiment':str(driver.project/'models/pangu/experiments/case')}}
+ monkeypatch.setattr(M.R,'fleet_submit',lambda *a,**k:pytest.fail('submitted before cleanup'))
+ with pytest.raises(RuntimeError,match='completed role cleanup'):
+  driver._run_external_finalizer({},evidence,{}, {},{'_status':{'all_jobs_exited':False}})
+
+
+def test_finalizer_accepts_registered_remote_model_experiment_root(driver,monkeypatch):
+ driver.settings.update(finalize_mode='finalize',finalize_project_root='/remote/personal/vllm')
+ evidence={'producer':{'experiment':'/remote/personal/other/models/pangu/experiments/case'}}
+ with pytest.raises(RuntimeError,match='escapes its registered project'):
+  driver._run_external_finalizer({},evidence,{}, {},{'_status':{'all_jobs_exited':True}})

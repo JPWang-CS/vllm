@@ -160,3 +160,19 @@ AI 只接收一次性提交或具体错误修复任务。项目本地 Claude Cod
 Windows 上的 broker 为登记连接工具中的 SSH 子进程设置 `CREATE_NO_WINDOW`，
 定时查询在后台完成。`capture_output=True` 只接收输出，仍需上述创建标志才能避免弹出终端。
 该设置只作用于本项目 broker 进程，不修改共用 SSH 工具或用户的终端配置。
+
+### 外部清理后的验收
+
+跨机角色由控制队列停止时，评测结束后依次执行：角色清理、进程与端口核对、实验验收刷新。
+`fleet_pd_driver.py` 支持在 `PD_DRIVER_CONFIG.json` 中设置 `finalize_mode: "finalize"`，
+并用 `finalize_project_root` 指定实际生产端项目根目录。任务适配器实现同名模式，
+通过已有 `fullnet.acceptance.verify_run` 刷新这次实验，不再启动模型或重做评测。
+
+finalizer 使用独立、可续接的请求，`devices` 为空。输入包含原实验路径、评测请求身份、
+两端角色身份和清理记录。适配器核对进程退出、所属任务和监听端口，保存清理前的验收记录，
+写入对应实验的清理凭据，再调用验收接口。返回结果包含 `acceptance_refreshed: true`、
+`model_started: false`、原实验路径和本次请求编号，控制队列逐项核对并保存
+`AUTONOMOUS_FINALIZE_STATE.json`。
+
+执行完成、质量评分和资源释放分别记录。原评测未设置 `minimum_score` 时保留实际分数及
+`quality_status: "not_specified"`；补齐清理不会改变质量门槛，也不会把它改成质量通过。

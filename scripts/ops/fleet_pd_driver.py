@@ -434,6 +434,106 @@ class Driver:
             time.sleep(5)
         raise TimeoutError('frozen inputs not ready')
 
+    def _run_external_finalizer(self, entries, evidence, intent, evaluator, cleanup):
+        """Run an opt-in no-model finalizer after the control queue cleanup.
+
+        The finalizer owns the experiment-side receipt and calls the existing
+        acceptance API.  The driver only submits a stable, identity-bound
+        request and never changes acceptance.json itself.
+        """
+        if self.settings.get('finalize_mode') != 'finalize':
+            return {'status': 'not_configured', 'model_started': False}
+        experiments = {str(value['experiment'])
+                       for value in evidence.values()
+                       if isinstance(value, dict) and value.get('experiment')}
+        if len(experiments) != 1:
+            raise RuntimeError('finalizer needs one shared experiment path from both roles')
+        experiment = next(iter(experiments))
+        remote_root = str(self.settings.get('finalize_project_root', self.project)).replace('\\', '/').rstrip('/')
+        normalized = experiment.replace('\\', '/')
+        if not normalized.startswith(remote_root + '/') or '..' in normalized.split('/'):
+            raise RuntimeError('finalizer experiment escapes its registered project')
+        if cleanup.get('_status', {}).get('all_jobs_exited') is not True:
+            raise RuntimeError('finalizer requires completed role cleanup')
+        request_path = self.task / 'AUTONOMOUS_FINALIZE_INTENT.json'
+        script = self.settings.get('finalize_script', self.script)
+        if request_path.is_file():
+            final_intent = C._read_json(request_path)
+            if final_intent.get('action') != 'run' or final_intent.get('script') != script:
+                raise RuntimeError('existing finalizer intent identity differs')
+            saved = json.loads(final_intent['args'][0])
+            if saved.get('experiment') != experiment or saved.get('case_id') != self.case.spec['case_id']:
+                raise RuntimeError('existing finalizer experiment identity differs')
+        else:
+            request_id = self.prefix + '-finalize-' + str(time.time_ns())
+            host = self.settings.get('finalize_host', self.hosts['producer'])
+            job = self.settings.get('finalize_job', request_id)
+            evaluator_receipt = {
+                'request_id': intent.get('request_id'), 'host': intent.get('host'),
+                'job': intent.get('job'), 'response_path': evaluator.get('response_path'),
+                'exit': evaluator.get('exit'),
+            }
+            payload = {
+                'mode': self.settings.get('finalize_mode'),
+                'case_id': self.case.spec['case_id'],
+                'request_id': request_id,
+                'experiment': experiment,
+                'evaluator_receipt': evaluator_receipt,
+                'cleanup_receipt_path': str(self.task / 'AUTONOMOUS_ROLE_CLEANUP.json'),
+                'cleanup_receipt': {k: ({**{field: value.get(field) for field in
+                    ('verified', 'job', 'host', 'resources')},
+                    'state': {field: value.get('state', {}).get(field) for field in ('status', 'exit')}} if k != '_status' else value)
+                    for k, value in cleanup.items()},
+                'entries': {role: {key: value.get(key) for key in ('request_id', 'host', 'job', 'devices')}
+                            for role, value in entries.items()},
+                'service_ports': self.settings.get('ports', {}),
+                'model_started': False,
+                'no_model_started': True,
+            }
+            argument = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+            if len(argument) > 4096:
+                raise RuntimeError('finalizer payload exceeds the bounded argument contract')
+            final_intent = {
+                'request_id': request_id, 'action': 'run', 'host': host, 'job': job,
+                'script': script, 'devices': [], 'args': [argument],
+            }
+            C._write_json_atomic(request_path, final_intent)
+        request_file = self.task / 'fleet/requests' / (final_intent['request_id'] + '.json')
+        if request_file.is_file():
+            self._check_request(final_intent)
+        else:
+            R.fleet_submit(self.project, self.task, final_intent['request_id'], 'run',
+                           final_intent['host'], final_intent['job'], final_intent['script'],
+                           [], final_intent['args'])
+        deadline = time.time() + float(self.settings.get('finalize_timeout_seconds', 900))
+        while time.time() < deadline:
+            response_file = self.task / 'fleet/responses' / (final_intent['request_id'] + '.json')
+            if response_file.is_file():
+                submitted = C._read_json(response_file)
+                if submitted.get('error'):
+                    raise RuntimeError('finalizer run rejected: ' + response_error_text(submitted))
+            observed = R.fleet_job_status(self.project, self.task, final_intent['host'],
+                                          final_intent['job'], wait_seconds=5)
+            response = decoded(observed.get('response') or {})
+            state = response.get('state.json', {})
+            if isinstance(state, dict) and state.get('status') == 'exited':
+                if state.get('exit') != 0 or not C._complete_file(response, 'result.json', 'json'):
+                    raise RuntimeError('finalizer failed: ' + str(response.get('failure.json') or response.get('result.json')))
+                result = response.get('result.json') or {}
+                if (result.get('acceptance_refreshed') is not True
+                        or result.get('model_started') is not False
+                        or result.get('experiment') != experiment
+                        or result.get('request_id') != final_intent['request_id']):
+                    raise RuntimeError('finalizer did not prove acceptance refresh without model start')
+                final = {'status': 'completed', 'exit': 0,
+                        'evidence': observed.get('response_path'), 'result': result}
+                C._write_json_atomic(self.task / 'AUTONOMOUS_FINALIZE_STATE.json', final)
+                return final
+            if observed.get('job_outcome', {}).get('execution') == 'failed':
+                raise RuntimeError('finalizer execution failed: ' + str(observed))
+            time.sleep(5)
+        raise TimeoutError('external acceptance finalizer deadline reached')
+
     def continue_after_start(self,entries,evidence):
         path=self.task/"AUTONOMOUS_EVALUATOR_INTENT.json"
         if path.exists():intent=C._read_json(path)
@@ -462,6 +562,8 @@ class Driver:
         if self._check_request(intent) is None:
             R.fleet_submit(self.project,self.task,intent["request_id"],"run",intent["host"],intent["job"],self.script,[],intent["args"])
         end=time.time()+self.settings.get("evaluation_deadline_seconds",8*3600)
+        continuation = None
+        evaluator_observed = None
         try:
             while time.time()<end:
                 # A run receipt is the authoritative submission decision.  A
@@ -476,6 +578,7 @@ class Driver:
                     if run_response.get("submitted") is not True:
                         raise RuntimeError("evaluator run response is not accepted: "+str(run_response))
                 observed=R.fleet_job_status(self.project,self.task,intent["host"],intent["job"],wait_seconds=5)
+                evaluator_observed = observed
                 response=decoded(observed.get("response") or {})
                 state=response.get("state.json",{})
                 C._write_json_atomic(self.task/"AUTONOMOUS_EVALUATOR_STATE.json",observed)
@@ -483,7 +586,9 @@ class Driver:
                     if state.get("exit")!=0:raise RuntimeError("evaluator failed: "+str(response.get("failure.json") or response.get("result.json")))
                     if not C._complete_file(response,'result.json','json'):
                         raise RuntimeError('evaluator exited without complete actual result.json')
-                    return {"status":"completed","exit":0,"evidence":observed["response_path"]}
+                    continuation = {"status":"completed","exit":0,
+                                    "evidence":observed["response_path"]}
+                    break
                 execution=observed.get("job_outcome",{}).get("execution")
                 if execution=="broker_failed":
                     # Do not turn a status-side missing-job observation into
@@ -496,6 +601,15 @@ class Driver:
                 elif execution=="failed":
                     raise RuntimeError("evaluator rejected: "+str(observed))
                 time.sleep(20)
-            raise TimeoutError("evaluator deadline reached")
+            else:
+                raise TimeoutError("evaluator deadline reached")
         finally:
-            self._cleanup(entries)
+            cleanup = self._cleanup(entries)
+            if continuation is not None:
+                evaluator = {'exit': continuation['exit'],
+                             'response_path': evaluator_observed.get('response_path')
+                             if isinstance(evaluator_observed, dict) else None}
+                continuation['cleanup'] = cleanup
+                continuation['finalization'] = self._run_external_finalizer(
+                    entries, evidence, intent, evaluator, cleanup)
+        return continuation
