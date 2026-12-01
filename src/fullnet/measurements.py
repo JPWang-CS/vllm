@@ -77,11 +77,8 @@ def profile_requested(c):
 
 
 def _profile_recovery():
-    import importlib.util
-    path=Path(__file__).resolve().parents[2]/'.agents/skills/fullnet-profile/scripts/profile_recovery.py'
-    spec=importlib.util.spec_from_file_location('fullnet_profile_recovery',path)
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    return module
+    from . import profile_recovery
+    return profile_recovery
 
 
 def _parser_prelaunch(run,c,record,launch_env):
@@ -593,6 +590,37 @@ def collect_performance(run,c):
     return summary
 
 
+def render_profile_views(run, c, index):
+    """Render accepted device traces in the same run; keep original exports."""
+    from .profile_report import generate_report
+    run = Path(run)
+    settings = c.get('measurements', {})
+    manifest = run / 'performance' / 'profile-timelines.json'
+    result = {'status': 'passed', 'views': [], 'source': 'accepted profile artifact index'}
+    if settings.get('profile_html', True) is False:
+        result['status'] = 'disabled_by_config'
+        write_json(manifest, result)
+        return result
+    traces = [item for item in index.get('artifacts', []) if item.get('kind') == 'trace'
+              and (item.get('substantive') or 'trace_parse_skipped:kernel_csv_evidence_present' in item.get('notes', []))]
+    if not traces:
+        raise RuntimeError('accepted profile has no device timeline to render')
+    folder = run / 'performance' / 'timelines'
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        for number, item in enumerate(traces, 1):
+            view = generate_report(item['path'], folder / f'trace-{number:03d}.html',
+                max_events=settings.get('profile_html_max_events', 100000),
+                start_us=settings.get('profile_html_start_us'), end_us=settings.get('profile_html_end_us'))
+            result['views'].append(view)
+    except (OSError, ValueError, RuntimeError) as exc:
+        result.update(status='failed', error=f'{type(exc).__name__}: {exc}')
+        write_json(manifest, result)
+        raise
+    write_json(manifest, result)
+    return result
+
+
 def collect_profile(run,c):
     """Server-side NPU profile capture with real device kernel evidence gate.
 
@@ -679,6 +707,13 @@ def collect_profile(run,c):
               artifact_count=len(index['artifacts']),
               acceptance=index['acceptance'])
         raise RuntimeError('profile contains no substantive device kernel events; CPU-only trace is insufficient')
+    try:
+        views=render_profile_views(run,c,index)
+    except (OSError,ValueError,RuntimeError) as exc:
+        state(run,'profile','failed',detail=str(exc)[:1000],device_export='passed',visualization='failed')
+        raise
+    index['timeline_views']=views
+    write_json(out/'profile-artifacts.json',index)
     state(run,'profile','passed',artifact_count=len(index['artifacts']),
           device_kernel_events=sum(v['device_kernel_events'] for v in index['artifacts']),
           device_kernel_rows=sum(v['device_kernel_rows'] for v in index['artifacts']))

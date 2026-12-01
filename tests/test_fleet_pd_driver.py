@@ -404,3 +404,19 @@ def test_finalizer_accepts_registered_remote_model_experiment_root(driver,monkey
  evidence={'producer':{'experiment':'/remote/personal/other/models/pangu/experiments/case'}}
  with pytest.raises(RuntimeError,match='escapes its registered project'):
   driver._run_external_finalizer({},evidence,{}, {},{'_status':{'all_jobs_exited':True}})
+
+
+def test_formal_model_adapter_stages_same_thin_entry(driver):
+ source=driver.project/'models/pangu/adapters/pd_entry.py';source.parent.mkdir(parents=True)
+ source.write_text('from fullnet.pd_adapter import main\nraise SystemExit(main())\n')
+ config=driver.task/'PD_DRIVER_CONFIG.json';value=json.loads(config.read_text())
+ value['role_adapter']='models/pangu/adapters/pd_entry.py';value.pop('role_script')
+ config.write_text(json.dumps(value))
+ current=M.Driver(driver.project,driver.task)
+ assert current.script=='repair/model_role.py'
+ assert (driver.task/current.script).read_bytes()==source.read_bytes()
+ # Reopening adopts the same wrapper; changed code cannot overwrite this task.
+ M.Driver(driver.project,driver.task)
+ source.write_text('raise SystemExit(1)')
+ with pytest.raises(RuntimeError,match='staged adapter differs'):
+  M.Driver(driver.project,driver.task)

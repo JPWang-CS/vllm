@@ -54,7 +54,25 @@ class Driver:
         probe_ports=self.settings.get('role_payload',{}).get('preflight_ports')
         if probe_ports is not None:
             validate_pd_port_plan(self.settings.get('ports',{}),probe_ports)
-        self.script=self.settings['role_script']
+        adapter=self.settings.get('role_adapter')
+        if adapter is not None:
+            source=(self.project/adapter).resolve(strict=True)
+            if (not source.is_relative_to(self.project/'models') or source.parent.name!='adapters'
+                    or source.suffix!='.py' or source.stat().st_size>65536):
+                raise ValueError('role_adapter must be a model adapter inside this project')
+            self.script='repair/model_role.py'
+            destination=self.task/self.script
+            if not destination.resolve().is_relative_to(self.task):
+                raise ValueError('staged adapter escapes this task through a link')
+            destination.parent.mkdir(exist_ok=True)
+            content=source.read_bytes()
+            if destination.exists():
+                if destination.resolve().parent!=self.task/'repair' or destination.read_bytes()!=content:
+                    raise RuntimeError('staged adapter differs; retain this task and prepare a new one')
+            else:
+                with destination.open('xb') as stream:stream.write(content)
+        else:
+            self.script=self.settings['role_script']
         C._task_input(self.task,self.task/self.script,self.script)
         self.prepares=self.settings['prepares']
         if set(self.prepares)!=set(self.hosts):raise ValueError('prepare roles differ from case')
@@ -276,7 +294,7 @@ class Driver:
             "producer_host":self.hosts["producer"],"consumer_host":self.hosts["consumer"],
             "board_id":choice["board_id"],"physical_id":choice["physical_id"],
             "runtime_device":choice["runtime_device"],"request_id":identity,
-            "case_id":self.case.spec["case_id"]}
+            "case_id":self.case.spec["case_id"],"expected_samples":self.settings['expected_samples']}
         ports=self.settings.get('ports',{})
         if ports:
             payload['service_ports']=dict(ports)
@@ -487,6 +505,7 @@ class Driver:
                 'entries': {role: {key: value.get(key) for key in ('request_id', 'host', 'job', 'devices')}
                             for role, value in entries.items()},
                 'service_ports': self.settings.get('ports', {}),
+                'runtime': copy.deepcopy(self.settings.get('role_payload', {}).get('runtime', {})),
                 'model_started': False,
                 'no_model_started': True,
             }
@@ -544,7 +563,9 @@ class Driver:
             compact_evidence={r:{k:e[k] for k in ('host','job','request_id','pid','remote_job_root',
                                                  'model_log','experiment','preflight_receipt') if k in e}
                               for r,e in evidence.items()}
-            payload={"mode":"front","case_id":self.case.spec["case_id"],"request_id":rid,
+            payload={**copy.deepcopy(self.settings.get('role_payload',{})),
+                "mode":"front","case_id":self.case.spec["case_id"],"request_id":rid,
+                "expected_samples":self.settings['expected_samples'],
                 "producer_host":self.hosts["producer"],"consumer_host":self.hosts["consumer"],
                 "roles":compact_entries,"model_evidence":compact_evidence,"cleanup_owner":"control_queue",
                 "producer_request_id":entries['producer']['request_id'],
