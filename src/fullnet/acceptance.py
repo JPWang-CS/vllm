@@ -10,6 +10,7 @@ import json
 import copy
 import os
 import subprocess
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,7 +18,7 @@ from pathlib import Path
 from .assets import check_local_assets
 from .device_mapping import bind_runtime_mapping, parse_npu_smi_mapping
 from .pangu7b_device_guard import verify_npu_smi_output
-from .store import read_json, state, utc, write_json
+from .store import read_json, state, utc, write_json, append_json
 
 
 CONTRACT_VERSION = 2
@@ -571,10 +572,12 @@ def _npu_smi_probe(run, config, contract, spec, env, root, nonce):
         text = (full_info.stdout + full_info.stderr + health.stdout + health.stderr
                 + proc.stdout + proc.stderr)
         try:
-            verify_npu_smi_output(text, contract["platform"], int(board))
+            verify_npu_smi_output(text, contract["platform"], int(board),
+                                  process_text=proc.stdout + proc.stderr,
+                                  health_text=health.stdout + health.stderr)
         except Exception as exc:
             return [tool, "info", "-t", "health/proc-mem", "-i", str(board)], subprocess.CompletedProcess(
-                [tool, "info", "-t", "health/proc-mem", "-i", str(board)], 1, "", str(exc))
+                [tool, "info", "-t", "health/proc-mem", "-i", str(board)], 1, text, str(exc))
         outputs.append({"runtime_device": str(row["runtime_device"]), "board": board,
                         "full_info_returncode": full_info.returncode,
                         "health_returncode": health.returncode,
@@ -587,6 +590,27 @@ def _npu_smi_probe(run, config, contract, spec, env, root, nonce):
                 "idle": True, "external_processes": [], "mapping": normalized_mapping,
                 "health_records": outputs}
     return mapping_run, subprocess.CompletedProcess(mapping_run, 0, json.dumps(evidence), "")
+
+
+def _npu_smi_probe_wait(run, config, contract, spec, env, root, nonce):
+    """Wait only for an occupied device before the model starts; retain each check."""
+    budget = float(spec.get("wait_seconds", 0))
+    if not 0 <= budget <= 86400:
+        raise ValueError("device gate wait_seconds must be between 0 and 86400")
+    deadline = time.monotonic() + budget
+    attempt = 0
+    while True:
+        argv, completed = _npu_smi_probe(run, config, contract, spec, env, root, nonce)
+        if completed.returncode == 0 or "is occupied or process visibility is unconfirmed" not in (completed.stderr or ""):
+            return argv, completed
+        if time.monotonic() >= deadline:
+            return argv, completed
+        attempt += 1
+        (Path(run) / "logs").mkdir(parents=True, exist_ok=True)
+        append_json(Path(run) / "logs" / "device-wait.jsonl",
+                    {"at": utc(), "attempt": attempt, "returncode": completed.returncode,
+                     "stderr": completed.stderr, "stdout": completed.stdout})
+        time.sleep(min(5, max(0, deadline - time.monotonic())))
 
 
 def run_preflight(run, config, env, root):
@@ -621,7 +645,7 @@ def run_preflight(run, config, env, root):
             elif adapter == "model-import":
                 argv, completed = _model_import_probe(run, config, contract, spec, env, root, nonce)
             elif adapter == "npu-smi":
-                argv, completed = _npu_smi_probe(run, config, contract, spec, env, root, nonce)
+                argv, completed = _npu_smi_probe_wait(run, config, contract, spec, env, root, nonce)
             elif adapter == "fleet-evidence":
                 path = Path(spec.get("evidence_path", ""))
                 if not path.is_absolute():

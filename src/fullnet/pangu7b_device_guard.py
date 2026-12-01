@@ -94,7 +94,7 @@ def parse_npu_smi_records(text: str) -> list[dict[str, object]]:
     return records
 
 
-def verify_npu_smi_output(text: str, platform: str, npu_id: int) -> dict[str, object]:
+def verify_npu_smi_output(text: str, platform: str, npu_id: int, *, process_text=None, health_text=None) -> dict[str, object]:
     """Validate one idle device, raising on every unknown/ambiguous case."""
     allowed = _PLATFORM_DEVICE_NAMES.get(platform)
     if allowed is None:
@@ -109,6 +109,20 @@ def verify_npu_smi_output(text: str, platform: str, npu_id: int) -> dict[str, ob
             raise RuntimeError(f"target NPU {npu_id} device name is not allowlisted for {platform}: {target['name']}")
         if _normalise(str(target.get("status", ""))) != "ok":
             raise RuntimeError(f"target NPU {npu_id} health is not OK: {target.get('status', '')}")
-    if not re.search(r"No running processes found in NPU\s+" + re.escape(str(npu_id)) + r"\b", text, re.I):
+    if health_text is not None:
+        values = re.findall(r"Health(?:\s+Status)?\s*:\s*([A-Za-z]+)\b", health_text, re.I)
+        if not values:
+            values = re.findall(r"\|\s*(OK|Healthy|Error|Warning|Fault|Unknown)\s*\|", health_text, re.I)
+        if not values or any(value.upper() != 'OK' for value in values):
+            raise RuntimeError(f"target NPU {npu_id} latest health is not confirmed OK")
+    process_source = text if process_text is None else process_text
+    clear = bool(re.search(r"No running processes found in NPU\s+" + re.escape(str(npu_id)) + r"\b", process_source, re.I))
+    if process_text is not None:
+        selected = re.search(r"\bNPU\s+ID\s*:\s*" + re.escape(str(npu_id)) + r"\b", process_source, re.I)
+        clear = clear or bool(selected and re.search(r"\bNo process in device\b", process_source, re.I))
+        # An earlier full-info query cannot override the latest selected proc query.
+        if re.search(r"\bProcess\s+id\s*:\s*\d+", process_source, re.I):
+            clear = False
+    if not clear:
         raise RuntimeError(f"target NPU {npu_id} is occupied or process visibility is unconfirmed")
     return targets[0]
