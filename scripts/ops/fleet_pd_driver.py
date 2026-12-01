@@ -15,6 +15,7 @@ for candidate in Path(__file__).resolve().parents:
 from scripts.ops import cross_host_case as C
 from scripts.ops import recover_framework as R
 from scripts.ops.autonomous_pd import ResourceWindowChanged
+from fullnet.deployment_preparation import validate_pd_port_plan
 
 
 
@@ -50,6 +51,9 @@ class Driver:
         self.case=C.CrossHostCase(self.project,self.task,self.task/"repair/CROSS_HOST_CASE.json")
         self.hosts={r:v["host"] for r,v in self.case.spec["roles"].items()}
         self.settings=C._read_json(C._task_input(self.task,self.task/'PD_DRIVER_CONFIG.json','PD_DRIVER_CONFIG.json'))
+        probe_ports=self.settings.get('role_payload',{}).get('preflight_ports')
+        if probe_ports is not None:
+            validate_pd_port_plan(self.settings.get('ports',{}),probe_ports)
         self.script=self.settings['role_script']
         C._task_input(self.task,self.task/self.script,self.script)
         self.prepares=self.settings['prepares']
@@ -275,8 +279,14 @@ class Driver:
             "case_id":self.case.spec["case_id"]}
         ports=self.settings.get('ports',{})
         if ports:
+            payload['service_ports']=dict(ports)
             names=('producer','producer_kv','log_mirror') if role=='producer' else ('consumer','consumer_kv','log_mirror')
             payload['_fullnet_ports']={name:ports[name] for name in names}
+            probe_ports=payload.get('preflight_ports')
+            if probe_ports:
+                validate_pd_port_plan(ports,probe_ports)
+                payload['_fullnet_ports']['probe_kv']=probe_ports[role+'_kv']
+                if role=='producer':payload['_fullnet_ports']['probe_http']=probe_ports['http']
         if role=='producer':
             if self.frozen_inputs is None:raise RuntimeError('frozen input gate must precede the device scan')
             payload['frozen_inputs']=self.frozen_inputs
@@ -442,6 +452,7 @@ class Driver:
                 "producer_runtime":evidence['producer'].get('mapping',{}).get('acl',{}).get('runtime_device', entries['producer']['choice']['runtime_device']),
                 "frozen_inputs":self._evaluation_inputs()}
             if self.settings.get('ports'):
+                payload['service_ports']=dict(self.settings['ports'])
                 payload['_fullnet_ports']={k:self.settings['ports'][k] for k in ('proxy','front')}
             argument=json.dumps(payload,ensure_ascii=False,separators=(',',':'))
             if len(argument)>4096:raise ValueError('evaluator payload exceeds the fleet argument contract')

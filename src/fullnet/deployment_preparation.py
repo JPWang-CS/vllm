@@ -6,6 +6,22 @@ model-start asset gate still revalidates the selected directory on that host.
 from pathlib import PurePosixPath
 
 
+def validate_pd_port_plan(service_ports, probe_ports):
+    """Communication probes use explicitly separate listeners from model services."""
+    if not isinstance(service_ports, dict) or not isinstance(probe_ports, dict):
+        raise ValueError('service and preflight ports must be mappings')
+    if set(probe_ports) != {'http', 'producer_kv', 'consumer_kv'}:
+        raise ValueError('preflight ports require http, producer_kv and consumer_kv')
+    values = list(service_ports.values()) + list(probe_ports.values())
+    if any(type(port) is not int or not 0 < port < 65536 for port in values):
+        raise ValueError('ports must be integers between 1 and 65535')
+    if len(set(probe_ports.values())) != len(probe_ports):
+        raise ValueError('preflight listeners must use distinct ports')
+    if set(service_ports.values()) & set(probe_ports.values()):
+        raise ValueError('preflight and service ports must be disjoint')
+    return True
+
+
 def identity_matches(record, identity):
     return all(record.get(key) == identity.get(key) for key in ('model', 'revision', 'dtype'))
 
