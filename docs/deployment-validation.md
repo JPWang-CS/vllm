@@ -229,3 +229,25 @@ preparation:
 
 这些字段由现场检查填入，示例版本和路径需要替换为实际值。
 新计划使用该合同，旧实验原件和结果保留。
+
+## P/D 预检与服务端口
+
+通信预检使用独立的 HTTP 和 KV 监听端口。正式 Prefill、Decode、代理和日志服务使用另一组端口。队列在提交设备任务前检查两组端口互不重叠，并将完整服务端口配置传给两端及评测前端；每端只检查本机需要监听的端口。
+
+```yaml
+ports:
+  producer: 24001
+  consumer: 24002
+  proxy: 24003
+  front: 24004
+  log_mirror: 24005
+  producer_kv: 24100
+  consumer_kv: 24200
+role_payload:
+  preflight_ports:
+    http: 24301
+    producer_kv: 24400
+    consumer_kv: 24500
+```
+
+模型加载前的设备检查可配置 `wait_seconds`。设备被占用时，普通程序保留查询记录并等待；最新的所选设备进程查询用于判断空闲状态。设备健康、映射或命令错误会直接报错。未配置等待时间时，检查立即返回结果。

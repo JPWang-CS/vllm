@@ -31,6 +31,17 @@ def test_intent_preserves_one_json_object_and_role(driver):
  assert json.loads(i['args'][0])['mode']=='producer'
  assert 'pangu' not in i['request_id']
 
+
+def test_intent_carries_complete_service_ports_and_own_probe_listeners(driver):
+ driver.settings['ports']={'producer':24001,'consumer':24002,'producer_kv':24100,
+                          'consumer_kv':24200,'log_mirror':24005,'proxy':24003,'front':24004}
+ driver.settings['role_payload']={'preflight_ports':{'http':24301,'producer_kv':24400,'consumer_kv':24500}}
+ for role in ['producer','consumer']:
+  data=json.loads(driver.intent(role,candidate(driver,role,3))['args'][0])
+  assert data['service_ports']==driver.settings['ports']
+  assert data['_fullnet_ports']['probe_kv']==driver.settings['role_payload']['preflight_ports'][role+'_kv']
+  assert ('probe_http' in data['_fullnet_ports']) == (role=='producer')
+
 def test_excluded_device_is_rejected_without_host_or_card_default(driver,monkeypatch):
  config=json.loads((driver.task/'PD_DRIVER_CONFIG.json').read_text())
  host=driver.hosts['producer'];config['excluded_devices']={host:[3]}
