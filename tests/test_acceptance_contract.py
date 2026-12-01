@@ -361,6 +361,29 @@ def test_model_import_requires_actual_python_classfile_and_plugin_result(tmp_pat
     assert completed.returncode == 0
     assert evidence["model_class"] == "Fixture"
 
+    # New registries require a frozen model_config; the probe builds it with the
+    # engine's own ModelConfig instead of guessing a placeholder signature.
+    (package / "vllm" / "config.py").write_text(
+        "class ModelConfig:\n"
+        "    def __init__(self, **fields):\n"
+        "        self.fields = fields\n"
+        "        self.model_impl = 'auto'\n"
+        "        self.runner_type = None\n"
+        "        self.convert_type = None\n", encoding="utf-8")
+    registry.write_text(
+        "class Fixture:\n    pass\n"
+        "class ModelRegistry:\n"
+        "    @staticmethod\n"
+        "    def resolve_model_cls(architectures, model_config):\n"
+        "        assert model_config.fields['model'] is not None\n"
+        "        return (Fixture, architectures[0])\n", encoding="utf-8")
+    _, completed = _model_import_probe(run, {}, contract, {"python": sys.executable}, env, tmp_path, "config-nonce")
+    evidence = json.loads(completed.stdout)
+    assert completed.returncode == 0, (completed.stdout, completed.stderr)
+    assert evidence["model_class"] == "Fixture"
+    assert evidence["registry_resolution"] == "resolve_model_cls.model_config"
+    assert _evidence_ok("model_import", evidence, contract, nonce="config-nonce")[0]
+
 
 def test_contract_tampering_is_rejected_and_old_runs_stay_read_only(tmp_path):
     run = tmp_path / "run"

@@ -23,6 +23,8 @@ HTTP clients use urllib in worker threads: the runtime environment carries
 fastapi/uvicorn but no aiohttp/httpx/requests.
 """
 import json
+import ipaddress
+import re
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +39,7 @@ UPSTREAM_TIMEOUT = 6 * 60 * 60
 STATE = {"urls": {}, "stats": Counter(), "last": {}}
 EXPECTED_MODEL = "pangu-92b"
 PREFILL_REQUEST_ID_HEADER = "X-Fullnet-Prefill-Request-Id"
+PREFILL_ACK_ENDPOINT_HEADER = "X-Fullnet-Prefill-Ack-Endpoint"
 app = FastAPI()
 
 
@@ -105,6 +108,36 @@ def extract_runtime_kv_transfer_params(payload):
     except UnicodeEncodeError:
         return None
     return params
+
+
+def _single_runtime_ack_endpoint(params):
+    """Return the sole runtime worker endpoint, without inventing a fallback."""
+    workers = params.get("workers") if isinstance(params, dict) else None
+    if not isinstance(workers, list) or len(workers) != 1:
+        return None
+    endpoint = workers[0]
+    if (not isinstance(endpoint, str) or len(endpoint) > 512
+            or not endpoint.isascii() or not endpoint.startswith("tcp://")):
+        return None
+    authority = endpoint.removeprefix("tcp://")
+    match = re.fullmatch(
+        r"(?:\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?):([0-9]{1,5})",
+        authority,
+    )
+    if not match or not 1 <= int(match.group(1)) <= 65535:
+        return None
+    host = authority[:authority.rfind(":")]
+    if host.startswith("[") or re.fullmatch(r"[0-9.]+", host):
+        try:
+            ipaddress.ip_address(host.strip("[]"))
+        except ValueError:
+            return None
+    elif any(
+        not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", part)
+        for part in host.split(".")
+    ):
+        return None
+    return endpoint
 
 
 def readiness_result(results, expected_model=EXPECTED_MODEL):
@@ -187,6 +220,10 @@ async def chat(request: Request):
     else:
         note("handoff_ok", {"prefill_req_id": params.get("prefill_req_id")})
     headers = {PREFILL_REQUEST_ID_HEADER: params["prefill_req_id"]} if status == 200 else {}
+    if status == 200:
+        ack_endpoint = _single_runtime_ack_endpoint(params)
+        if ack_endpoint is not None:
+            headers[PREFILL_ACK_ENDPOINT_HEADER] = ack_endpoint
     return Response(content=payload, status_code=status, media_type=media_type, headers=headers)
 
 

@@ -359,6 +359,86 @@ def _adapter_environment(env, run, nonce, devices=None):
     return child
 
 
+def _pre_model_actor(pid):
+    """Read only the selected live Linux service's identity, never all processes."""
+    if type(pid) is not int or pid <= 0:
+        raise AcceptanceBlocked('pre-model owner PID is invalid')
+    base = Path('/proc') / str(pid)
+    fields = (base / 'stat').read_text().rsplit(') ', 1)[1].split()
+    ticks = int(fields[19])
+    uptime = float(Path('/proc/uptime').read_text().split()[0])
+    created = datetime.now(timezone.utc).timestamp() - uptime + ticks / os.sysconf('SC_CLK_TCK')
+    argv = [v.decode(errors='replace') for v in (base / 'cmdline').read_bytes().split(b'\0') if v]
+    selected = None
+    for row in (base / 'environ').read_bytes().split(b'\0'):
+        if row.startswith(b'ASCEND_RT_VISIBLE_DEVICES='):
+            selected = row.split(b'=', 1)[1].decode()
+    return {'pid': pid, 'start_ticks': ticks, 'created_epoch': created,
+            'argv': argv, 'runtime_devices': selected.split(',') if selected else []}
+
+
+def _pre_model_receipts(run, value, actor):
+    contract = value['contract']
+    phases = read_json(Path(run) / 'state.json').get('phases', {})
+    for stage in ('assets', 'device_gate', 'model_import'):
+        item = value.get('stages', {}).get(stage, {})
+        stored, valid = _stored_freshness(run, stage, item, contract, phases)
+        evidence = item.get('evidence', {})
+        observed = _parse_utc(evidence.get('observed_at'))
+        checked = _parse_utc(item.get('checked_at'))
+        if item.get('status') != 'passed' or not stored or not valid or observed is None or checked is None:
+            raise AcceptanceBlocked(f'{stage} has no intact original pre-model receipt')
+        ok, reason = _evidence_ok(stage, evidence, contract, adapter=item.get('adapter'),
+                                  nonce=evidence.get('nonce'), check_freshness=False)
+        age = actor['created_epoch'] - observed.timestamp()
+        if (not ok or age < -0.2 or age > contract['freshness_ttl_seconds']
+                or actor['created_epoch'] < checked.timestamp() - 0.2):
+            raise AcceptanceBlocked(f'{stage} was not valid before this model started: {reason}')
+
+
+def record_pre_model_handoff(run, pid, argv):
+    """Bind successful pre-model checks to the service just spawned by their owner."""
+    run = Path(run).resolve(strict=True)
+    value = _read_acceptance(run)
+    if value is None:
+        raise AcceptanceBlocked('pre-model handoff requires a frozen experiment')
+    actor = _pre_model_actor(pid)
+    _pre_model_receipts(run, value, actor)
+    if not isinstance(argv, list) or not argv:
+        raise AcceptanceBlocked('expected model argv is required')
+    path = run / 'validation' / 'pre-model-owner.json'
+    if path.exists():
+        raise AcceptanceBlocked('model owner already exists; do not replace it')
+    owner = {'run': str(run), 'identity': value['contract']['identity'],
+             'pid': pid, 'start_ticks': actor['start_ticks'], 'argv': argv,
+             'created_epoch': actor['created_epoch'], 'recorded_at': utc()}
+    write_json(path, owner)
+    return str(path)
+
+
+def reuse_pre_model_preflight(run, handoff):
+    """Reuse checks done while the device was empty, tied to this still-live model."""
+    run = Path(run).resolve(strict=True)
+    path = Path(handoff)
+    expected = run / 'validation' / 'pre-model-owner.json'
+    if path.is_symlink() or path.resolve(strict=True) != expected:
+        raise AcceptanceBlocked('pre-model handoff is outside this experiment')
+    owner = read_json(path)
+    value = _read_acceptance(run)
+    if (value is None or owner.get('run') != str(run)
+            or owner.get('identity') != value['contract']['identity']):
+        raise AcceptanceBlocked('pre-model owner identity differs from frozen experiment')
+    actor = _pre_model_actor(owner.get('pid'))
+    if (actor['start_ticks'] != owner.get('start_ticks') or actor['argv'] != owner.get('argv')
+            or actor['runtime_devices'] != value['contract']['devices']):
+        raise AcceptanceBlocked('pre-model service process or device identity changed')
+    _pre_model_receipts(run, value, actor)
+    write_json(run / 'validation' / 'pre-model-reuse.json', {
+        'owner': str(path), 'pid': actor['pid'], 'start_ticks': actor['start_ticks'],
+        'checked_at': utc(), 'original_receipts_preserved': True})
+    return True
+
+
 def _model_import_probe(run, config, contract, spec, env, root, nonce):
     model = contract.get("identity", {}).get("weights")
     python = spec.get("python") or contract.get("python")
@@ -396,20 +476,32 @@ try:
     resolver = getattr(holder, "resolve_model_cls", None) or getattr(holder, "load_model_cls", None)
     if resolver is None:
         raise RuntimeError("vllm model registry has no resolve_model_cls/load_model_cls")
-    resolved = resolver(architectures)
+    parameters = [value for value in inspect.signature(resolver).parameters.values()
+                  if value.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                  and value.name not in ("self", "cls")]
+    needs_model_config = any(value.default is inspect.Parameter.empty for value in parameters[1:])
     architecture = None
+    if needs_model_config:
+        # Newer registries bind the class through a frozen model_config; build it
+        # with the engine's own ModelConfig, never a hand-crafted placeholder.
+        from vllm.config import ModelConfig
+        model_config = ModelConfig(model=model_path, tokenizer=model_path,
+                                   trust_remote_code=True, dtype="bfloat16",
+                                   seed=0, max_model_len=None, enforce_eager=True)
+        resolved = resolver(architectures, model_config)
+        registry_resolution = "resolve_model_cls.model_config"
+    else:
+        resolved = resolver(architectures)
+        registry_resolution = "legacy"
     if isinstance(resolved, tuple):
         cls, architecture = resolved[0], (resolved[1] if len(resolved) > 1 else None)
     else:
         cls = resolved
-    # Recent registries return LazyRegisteredModel; older registries return the
-    # class directly, and some return (class, architecture). Resolve the lazy
-    # entry only through its public load_model_cls contract.
     if hasattr(cls, "load_model_cls") and not inspect.isclass(cls):
         cls = cls.load_model_cls()
     result.update(status="passed", model_class=cls.__name__, classfile=inspect.getfile(cls),
                   resolved_architecture=architecture,
-                  registry_resolution="lazy.load_model_cls" if architecture is None and hasattr(resolved, "load_model_cls") else "resolve_model_cls")
+                  registry_resolution=registry_resolution)
 except Exception as exc:
     result.update(error=type(exc).__name__, detail=str(exc))
     print(json.dumps(result, ensure_ascii=False)); raise SystemExit(3)

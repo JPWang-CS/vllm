@@ -21,6 +21,30 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 
+class WindowlessSubprocess:
+    """Process-local adapter; shared SSH files and global subprocess stay unchanged."""
+    def __init__(self, original):
+        self.original = original
+
+    def run(self, *args, **kwargs):
+        if os.name == 'nt':
+            kwargs['creationflags'] = kwargs.get('creationflags', 0) | self.original.CREATE_NO_WINDOW
+        return self.original.run(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self.original, name)
+
+
+def silence_registered_ssh(management):
+    if os.name != 'nt':
+        return
+    import sys
+    sys.path.insert(0, str(management / 'tools/ssh'))
+    import cc4ascend_ssh
+    if not isinstance(cc4ascend_ssh.subprocess, WindowlessSubprocess):
+        cc4ascend_ssh.subprocess = WindowlessSubprocess(cc4ascend_ssh.subprocess)
+
+
 def identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value):
         raise ValueError("invalid task, request or job identifier")
@@ -683,6 +707,13 @@ def validate_request(value, targets):
     return value
 
 
+def cancel_origin_request_id(request_id):
+    identifier(request_id)
+    if request_id.startswith("cancel-") and len(request_id) > len("cancel-"):
+        return request_id[len("cancel-"):]
+    return None
+
+
 def _absolute_posix_path(value, label):
     path = PurePosixPath(value)
     if not path.is_absolute() or ".." in path.parts:
@@ -738,7 +769,7 @@ def public_fleet_metadata(control_host, control_project, task, targets):
 
 # Runs inside the selected personal container, under the target job directory.
 RUNNER = r'''
-import json,os,pathlib,signal,subprocess,sys,time
+import json,os,pathlib,signal,socket,subprocess,sys,time
 import re
 def health_status_ok(text):
  values=re.findall(r"Health(?:\s+Status)?\s*:\s*([A-Za-z]+)\b",text,re.IGNORECASE)
@@ -829,6 +860,66 @@ for cand in (j/'tools/npu-smi',pathlib.Path(c['management'])/'tools/bin/npu-smi'
  except OSError:pass
 def write(name,value):
  p=j/name;t=p.with_suffix('.tmp');t.write_text(json.dumps(value,ensure_ascii=False,indent=2));t.replace(p)
+def device_wait_budget(config):
+ args=config.get('args',[])
+ try:payload=json.loads(args[0]) if len(args)==1 else {}
+ except (ValueError,TypeError):payload={}
+ if not isinstance(payload,dict):return 0
+ budget=payload.get('_fullnet_device_wait_seconds',0)
+ if type(budget) is not int or not 0<=budget<=43200:
+  raise ValueError('_fullnet_device_wait_seconds must be an integer in [0,43200]')
+ return budget
+def wait_device_gate(job,config,query_tool,query_env):
+ budget=device_wait_budget(config);started=time.time();deadline=started+budget;attempt=0
+ while True:
+  if (job/'CANCEL').exists():raise InterruptedError('device wait cancelled before workload')
+  attempt+=1;busy=[]
+  for d in config['devices']:
+   h=subprocess.run([str(query_tool),'info','-t','health','-i',str(d)],capture_output=True,text=True,timeout=30,env=query_env)
+   p=subprocess.run([str(query_tool),'info','-t','proc-mem','-i',str(d)],capture_output=True,text=True,timeout=30,env=query_env)
+   (job/f'device-{d}-pre.txt').write_text(h.stdout+h.stderr+p.stdout+p.stderr)
+   if not budget:
+    if h.returncode or p.returncode or not health_status_ok(h.stdout) or not process_table_empty(p.stdout):
+     raise RuntimeError(f'device {d} is not confirmed healthy and empty')
+   elif h.returncode or p.returncode or not health_status_ok(h.stdout):
+    raise RuntimeError(f'device {d} health/query failed while waiting; see device preflight')
+   elif not process_table_empty(p.stdout):busy.append(d)
+  if (job/'CANCEL').exists():raise InterruptedError('device wait cancelled before workload')
+  if budget:
+   now=time.time();write('device-wait.json',{'status':'waiting' if busy else 'ready',
+    'job':config['job'],'devices':config['devices'],'busy_devices':busy,'attempts':attempt,
+    'started_at':started,'checked_at':now,'deadline':deadline,'model_started':False})
+  if not busy:return
+  if time.time()>=deadline:raise TimeoutError('device wait deadline reached before workload')
+  time.sleep(min(5,max(0,deadline-time.time())))
+def port_preflight(job,config):
+ args=config.get('args',[])
+ try:payload=json.loads(args[0]) if len(args)==1 else {}
+ except (ValueError,TypeError):payload={}
+ if not isinstance(payload,dict):return
+ if '_fullnet_ports' not in payload or payload.get('_fullnet_ports') is None:return
+ ports=payload.get('_fullnet_ports')
+ if not isinstance(ports,dict):raise ValueError('_fullnet_ports must be a mapping')
+ if not ports:return
+ records=[]
+ checked=time.time()
+ for name,port in ports.items():
+  if not isinstance(name,str) or not name or type(port) is not int or not 1<=port<=65535:
+   raise ValueError('_fullnet_ports must map names to TCP ports in [1, 65535]')
+  record={'name':name,'port':port,'bindable':False}
+  sock=None
+  try:
+   sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+   sock.bind(('127.0.0.1',port));record['bindable']=True
+  except OSError as exc:
+   record['error']=type(exc).__name__+': '+str(exc)
+   write('port-preflight.json',{'phase':'port_preflight','status':'failed','checked_at':time.time(),
+    'ports':records+[record],'error':'port '+str(port)+' is not bindable'})
+   raise RuntimeError('port preflight failed: '+str(port)) from exc
+  finally:
+   if sock is not None:sock.close()
+  records.append(record)
+ write('port-preflight.json',{'phase':'port_preflight','status':'passed','checked_at':checked,'ports':records})
 child=None;code=1;leases=[];workload_started=False
 try:
  if c['devices']:
@@ -837,14 +928,12 @@ try:
   mapping=subprocess.run([str(tool),'info','-m'],capture_output=True,text=True,timeout=30,env=dlenv)
   (j/'device-mapping.txt').write_text(mapping.stdout+mapping.stderr)
   if mapping.returncode:raise RuntimeError('device mapping query failed')
-  for d in c['devices']:
-   h=subprocess.run([str(tool),'info','-t','health','-i',str(d)],capture_output=True,text=True,timeout=30,env=dlenv)
-   p=subprocess.run([str(tool),'info','-t','proc-mem','-i',str(d)],capture_output=True,text=True,timeout=30,env=dlenv)
-   (j/f'device-{d}-pre.txt').write_text(h.stdout+h.stderr+p.stdout+p.stderr)
-   import re
-   if h.returncode or p.returncode or not health_status_ok(h.stdout) or not process_table_empty(p.stdout):raise RuntimeError(f'device {d} is not confirmed healthy and empty')
+  wait_device_gate(j,c,tool,dlenv)
   # Scripts derive logical/physical runtime IDs from the saved official mapping;
   # host NPU IDs are deliberately not reused as runtime device IDs here.
+ if (j/'CANCEL').exists():raise InterruptedError('cancelled before workload')
+ port_preflight(j,c)
+ if (j/'CANCEL').exists():raise InterruptedError('cancelled before workload')
  write('state.json',{'status':'running','runner_pid':os.getpid(),'started_at':time.time(),'devices':c['devices']})
  argv=['bash',str(j/c['script'])] if c['script'].endswith('.sh') else ['python3','-B',str(j/c['script'])]
  with (j/'workload.log').open('x') as log:
@@ -880,10 +969,10 @@ sys.exit(code)
 
 
 STATUS_READER = r'''
-import json,pathlib,re,sys
+import json,os,pathlib,re,sys
 JSON_LIMIT=256*1024
 LOG_LIMIT=14000
-JSON_FILES={'state.json','process.json','failure.json','result.json','validation.json','plan.json'}
+JSON_FILES={'state.json','process.json','service-process.json','launch-state.json','failure.json','result.json','validation.json','plan.json','device-wait.json','port-preflight.json'}
 j=pathlib.Path(sys.argv[1]).resolve(strict=True);r=pathlib.Path(sys.argv[2]).resolve(strict=True)
 if not j.is_relative_to(r/'runs'/sys.argv[3]/'fleet-jobs'):raise ValueError('job outside task')
 if sys.argv[4]=='cancel':(j/'CANCEL').touch(exist_ok=True)
@@ -918,13 +1007,78 @@ def log_value(p):
   raw=stream.read(LOG_LIMIT)
  return raw.decode('utf-8',errors='replace'),{'path':str(p),'original_bytes':size,
          'truncated':start>0,'snippet_start_byte':start,'limit_bytes':LOG_LIMIT}
-for n in ['state.json','process.json','failure.json','exit.txt','workload.log','runner.log','plan.json','result.json','validation.json','report.md']:
+def process_resource(name):
+ p=safe_file(name)
+ if p is None:return False,False
+ try:record=json.loads(p.read_text(encoding='utf-8'))
+ except (OSError,ValueError,UnicodeError):return False,True
+ pid=record.get('pid') if isinstance(record,dict) else None
+ if type(pid) is not int or pid<=0:return False,True
+ proc=pathlib.Path('/proc')/str(pid)
+ if not proc.exists():return False,False
+ try:
+  stat_fields=(proc/'stat').read_text(encoding='utf-8').rsplit(') ',1)[1].split()
+  if stat_fields[0] in {'Z','X'}:return False,False
+  actual=[x.decode('utf-8','replace') for x in (proc/'cmdline').read_bytes().split(b'\0') if x]
+  if not actual:return False,True
+ except (FileNotFoundError,ProcessLookupError):return False,False
+ except (OSError,UnicodeError,ValueError,IndexError):return False,True
+ expected=record.get('argv') or record.get('expected_argv')
+ if not isinstance(expected,list) or not expected or any(not isinstance(x,str) for x in expected):return False,True
+ actual_text=' '.join(actual)
+ markers=[x for x in expected if x not in {'python3','python','bash','sh','-B','-u'}]
+ job_marker=str(j)
+ identity=(job_marker in actual_text or all(x in actual_text for x in markers if x))
+ pgid=record.get('pgid')
+ if type(pgid) is int:
+  try:identity=identity and int(stat_fields[2])==pgid
+  except (IndexError,ValueError):return False,True
+ return (True,False) if identity else (False,True)
+def owned_group_resource():
+ pgids=set();markers=[];invalid=False
+ for name in ('process.json','service-process.json'):
+  p=safe_file(name)
+  if p is None:continue
+  try:record=json.loads(p.read_text(encoding='utf-8'))
+  except (OSError,ValueError,UnicodeError):invalid=True;continue
+  if not isinstance(record,dict):invalid=True;continue
+  pgid=record.get('pgid')
+  if type(pgid) is not int or pgid<=0:invalid=True
+  else:pgids.add(pgid)
+  expected=record.get('argv') or record.get('expected_argv')
+  if isinstance(expected,list):markers.extend(x for x in expected if isinstance(x,str) and x not in {'python3','python','bash','sh','-B','-u'})
+  else:invalid=True
+ group_pids=[];zombie_pids=[]
+ if pgids:
+  proc_root=pathlib.Path('/proc')
+  try:entries=list(proc_root.iterdir())
+  except OSError:return False,[],True,[]
+  for entry in entries:
+   if not entry.name.isdecimal():continue
+   try:
+    fields=(entry/'stat').read_text(encoding='utf-8').rsplit(') ',1)[1].split()
+    if int(fields[2]) not in pgids:continue
+    if fields[0] in {'Z','X'}:
+     zombie_pids.append(int(entry.name));continue
+    group_pids.append(int(entry.name))
+    actual=' '.join(x.decode('utf-8','replace') for x in (entry/'cmdline').read_bytes().split(b'\0') if x)
+    if not actual or (str(j) not in actual and not all(x in actual for x in markers if x)):invalid=True
+   except (FileNotFoundError,ProcessLookupError):continue
+   except (OSError,UnicodeError,ValueError,IndexError):invalid=True
+ return bool(group_pids),sorted(group_pids),invalid,sorted(zombie_pids)
+for n in ['state.json','process.json','service-process.json','launch-state.json','failure.json','exit.txt','workload.log','runner.log','plan.json','result.json','validation.json','device-wait.json','port-preflight.json','report.md']:
  p=safe_file(n)
- if n in {'process.json','workload.log'}:o['file_presence'][n]=p is not None
+ if n in {'process.json','service-process.json','workload.log'}:o['file_presence'][n]=p is not None
  if p is not None:
   value,metadata=json_value(p) if n in JSON_FILES else log_value(p)
   o[n]=value
   o['file_metadata'][n]=metadata
+wrapper_alive,wrapper_mismatch=process_resource('process.json')
+service_alive,service_mismatch=process_resource('service-process.json')
+owned_group_alive,group_pids,group_mismatch,zombie_pids=owned_group_resource()
+o['resources']={'wrapper_alive':wrapper_alive,'service_alive':service_alive,
+ 'owned_group_alive':owned_group_alive,'group_pids':group_pids,'zombie_pids':zombie_pids,
+  'identity_mismatch':wrapper_mismatch or service_mismatch or group_mismatch}
 for p in sorted(j.glob('device-*-post.txt')):
  if not re.fullmatch(r'device-\d+-post\.txt',p.name):continue
  name=p.name
@@ -1040,6 +1194,158 @@ class Broker:
         (self.local/'broker-heartbeat.json').write_text(json.dumps(value),encoding='utf8')
         self.last_heartbeat = now
 
+    def _cancel_tombstone_path(self, original_request_id):
+        return str(self.run / 'fleet' / ('cancelled-' + identifier(original_request_id) + '.json'))
+
+    def _read_sftp_json(self, sftp, path):
+        try:
+            with sftp.open(path, 'rb') as stream:
+                raw = stream.read(262145)
+        except FileNotFoundError:
+            return None
+        if len(raw) > 262144:
+            raise ValueError('cancel binding JSON is too large')
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError('cancel binding JSON is invalid') from exc
+        if not isinstance(value, dict):
+            raise ValueError('cancel binding JSON must be an object')
+        return value
+
+    def _read_cancel_tombstone(self, source, request):
+        original = request.get('request_id')
+        path = self._cancel_tombstone_path(original)
+        value = self._read_sftp_json(source, path)
+        if value is None:
+            return None
+        expected_job = request.get('job', original)
+        if (value.get('original_request_id') != original or value.get('host') != request.get('host')
+                or value.get('job') != expected_job):
+            raise ValueError('cancel tombstone host/job/request identity mismatch')
+        return value
+
+    def _persist_cancel_tombstone(self, source, request):
+        hinted = cancel_origin_request_id(request['request_id'])
+        expected_job = request.get('job')
+        requests_dir = str(self.run / 'fleet' / 'requests')
+        candidates = []
+        if hinted:
+            hinted_path = requests_dir + '/' + hinted + '.json'
+            original_request = self._read_sftp_json(source, hinted_path)
+            if original_request is not None and (
+                    original_request.get('action') != 'run'
+                    or original_request.get('host') != request.get('host')
+                    or original_request.get('job', hinted) != expected_job):
+                raise ValueError('cancel request host/job identity mismatch')
+            if original_request is not None:
+                candidates.append((hinted, original_request))
+        # One immutable request snapshot per poll, shared by all cancellations.
+        # Reading the complete history separately for every old role made
+        # cleanup spend minutes on SFTP instead of checking actual processes.
+        cached = getattr(self, '_cancel_run_snapshot', None)
+        if cached is None:
+            cached = []
+            try:
+                request_names = source.listdir(requests_dir)
+            except (FileNotFoundError, OSError):
+                request_names = []
+            for name in request_names:
+                if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.json', name):
+                    continue
+                value = self._read_sftp_json(source, requests_dir + '/' + name)
+                if isinstance(value, dict) and value.get('action') == 'run':
+                    cached.append((name[:-5], value))
+            self._cancel_run_snapshot = cached
+        for original, value in cached:
+            if any(item[0] == original for item in candidates):
+                continue
+            if (isinstance(value, dict) and value.get('action') == 'run'
+                    and value.get('host') == request.get('host')
+                    and value.get('job', original) == expected_job):
+                candidates.append((original, value))
+        if not candidates:
+            try:
+                tombstone_names = source.listdir(str(self.run / 'fleet'))
+            except (FileNotFoundError, OSError):
+                tombstone_names = []
+            for name in tombstone_names:
+                if not name.startswith('cancelled-') or not name.endswith('.json'):
+                    continue
+                value = self._read_sftp_json(source, str(self.run / 'fleet' / name))
+                if (isinstance(value, dict) and value.get('cancel_request_id') == request['request_id']
+                        and value.get('host') == request.get('host') and value.get('job') == expected_job):
+                    candidates.append((value.get('original_request_id'), value))
+        if len(candidates) != 1 or not candidates[0][0]:
+            raise ValueError('cancel request must match exactly one original run by host/job')
+        original, original_request = candidates[0]
+        path = self._cancel_tombstone_path(original)
+        existing = self._read_sftp_json(source, path)
+        if existing is not None:
+            if (existing.get('original_request_id') != original or existing.get('host') != request.get('host')
+                    or existing.get('job') != expected_job):
+                raise ValueError('cancel tombstone host/job/request identity mismatch')
+            return existing
+        self.helper.mkdirs(source, str(self.run / 'fleet'), 0o700)
+        value = {
+            'schema': 'fullnet.cancelled-run.v1',
+            'cancelled': True,
+            'original_request_id': original,
+            'cancel_request_id': request['request_id'],
+            'host': request['host'],
+            'job': expected_job,
+            'cancelled_at': time.time(),
+        }
+        self.atomic(source, path, value)
+        return value
+
+    def _cancel_request(self, request, source, client, root, container):
+        tombstone = self._persist_cancel_tombstone(source, request)
+        job = str(PurePosixPath(root) / 'runs' / self.task / 'fleet-jobs' / request.get('job', request['request_id']))
+        rc, _, err = self.helper.call(client, shlex.join(['test', '-d', job]), timeout=30)
+        if rc not in (0, 1):
+            raise RuntimeError(f'remote job existence query failed: {err[-1000:]}')
+        if rc == 1:
+            return {
+                'cancelled': True, 'pending_cancelled': True, 'job_exists': False,
+                'cancelled_pending': True, 'launch_prevented': True, 'workload_started': False,
+                'original_request_id': tombstone['original_request_id'],
+                'host': request['host'], 'job': request.get('job', request['request_id']),
+            }
+        code = STATUS_READER
+        observed = json.loads(self.call(
+            client,
+            shlex.join(['docker', 'exec', '-i', '--user', '0', container, 'python3', '-B', '-',
+                        job, root, self.task, 'cancel']),
+            code,
+        ))
+        launch_state = observed.get('launch-state.json')
+        try:
+            launch_state = json.loads(launch_state) if isinstance(launch_state, str) else launch_state
+        except (TypeError, ValueError):
+            launch_state = None
+        resources = observed.get('resources') if isinstance(observed.get('resources'), dict) else {}
+        staged_only = (
+            isinstance(launch_state, dict) and launch_state.get('status') == 'staged'
+            and observed.get('state.json') is None and observed.get('process.json') is None
+            and resources.get('wrapper_alive') is False and resources.get('service_alive') is False
+            and resources.get('identity_mismatch') is False
+        )
+        observed.update({
+            'cancelled': True, 'pending_cancelled': staged_only, 'job_exists': True,
+            'cancelled_pending': staged_only, 'launch_prevented': staged_only,
+            'workload_started': False if staged_only else None,
+            'original_request_id': tombstone['original_request_id'],
+            'host': request['host'], 'job': request.get('job', request['request_id']),
+        })
+        if staged_only:
+            observed['state.json'] = {
+                'status': 'exited', 'exit': 0, 'cancelled_before_launch': True,
+                'workload_started': False,
+            }
+            observed['exit.txt'] = '0\n'
+        return observed
+
     def publish_target_metadata(self):
         """Publish a task-local, credential-free manifest on a fresh connection."""
         if not getattr(self, "control_host", None):
@@ -1085,6 +1391,13 @@ class Broker:
             raise ValueError("selected device is protected by an existing service")
         source_receipt = None
         source_comparison = None
+        if value["action"] == "run" and self._read_cancel_tombstone(source, value) is not None:
+            return {
+                'cancelled': True, 'pending_cancelled': True, 'job_exists': False,
+                'cancelled_pending': True, 'launch_prevented': True, 'workload_started': False,
+                'original_request_id': value['request_id'],
+                'host': value['host'], 'job': value.get('job', value['request_id']),
+            }
         if value["action"] == "run":
             source_receipt = self._read_source_receipt(source)
             source_receipt, source_comparison = self._check_published_source(source, source_receipt)
@@ -1246,7 +1559,9 @@ print(json.dumps(o,ensure_ascii=False))
 '''
                 raw = json.loads(self.call(client, shlex.join(["python3", "-B", "-", management, root, con, value["request_id"]]), code, 180))
                 return canonical_inventory_result(raw)
-            if value["action"] in {"status", "cancel"}:
+            if value["action"] == "cancel":
+                return self._cancel_request(value, source, client, root, con)
+            if value["action"] == "status":
                 code = STATUS_READER
                 return json.loads(self.call(client, shlex.join(["docker", "exec", "-i", "--user", "0", con, "python3", "-B", "-", job, root, self.task, value["action"]]), code))
             # Realpaths and container mount visibility are checked before writing.
@@ -1431,8 +1746,20 @@ print(json.dumps(o,ensure_ascii=False))
                 for name, content in [("runner.py", RUNNER), ("config.json", json.dumps(config, ensure_ascii=False))]:
                     with sf.open(job + "/" + name, "wx") as out:
                         out.write(content.encode())
+                self.atomic(sf, job + "/launch-state.json", {
+                    'schema': 'fullnet.launch-state.v1', 'status': 'staged',
+                    'request_id': value['request_id'], 'host': value['host'],
+                    'job': config['job'], 'workload_started': False,
+                })
             finally:
                 sf.close()
+            if self._read_cancel_tombstone(source, value) is not None:
+                return {
+                    'cancelled': True, 'pending_cancelled': True, 'job_exists': True,
+                    'cancelled_pending': True, 'workload_started': False,
+                    'original_request_id': value['request_id'], 'host': value['host'],
+                    'job': value.get('job', value['request_id']),
+                }
             sock = str(PurePosixPath(root) / ".runtime/fleet.sock")
             if len(sock.encode()) >= 104:
                 raise ValueError("project tmux socket path is too long")
@@ -1441,6 +1768,15 @@ print(json.dumps(o,ensure_ascii=False))
             command = shlex.join(argv) + " > " + shlex.quote(job + "/runner.log") + " 2>&1"
             session = "fleet-" + self.task[-24:] + "-" + config["job"][-24:]
             self.call(client, shlex.join([management + "/tools/bin/tmux", "-S", sock, "new-session", "-d", "-s", session, "-c", root, command]))
+            submitted = client.open_sftp()
+            try:
+                self.atomic(submitted, job + "/launch-state.json", {
+                    'schema': 'fullnet.launch-state.v1', 'status': 'submitted',
+                    'request_id': value['request_id'], 'host': value['host'],
+                    'job': config['job'], 'workload_started': False,
+                })
+            finally:
+                submitted.close()
             return {"submitted": True, "host": value["host"], "project": root, "container": con,
                     "job": config["job"], "directory": job, "socket": sock, "session": session,
                     "staged_npu_smi": staged_tool or None,
@@ -1450,6 +1786,7 @@ print(json.dumps(o,ensure_ascii=False))
             client.close()
 
     def poll(self):
+        self._cancel_run_snapshot = None
         sf = self.control.open_sftp()
         count = 0
         try:
@@ -1458,15 +1795,21 @@ print(json.dumps(o,ensure_ascii=False))
             self.helper.mkdirs(sf, requests, 0o700)
             self.helper.mkdirs(sf, responses, 0o700)
             self.heartbeat(sf,force=True)
-            for name in sorted(sf.listdir(requests)):
+            response_names = set(sf.listdir(responses))
+            names = [name for name in sf.listdir(requests)
+                     if name not in response_names
+                     and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.json", name)]
+            def request_priority(name):
+                try:
+                    with sf.open(requests + "/" + name, "rb") as stream:
+                        value = json.loads(stream.read(131073))
+                    return 0 if isinstance(value, dict) and value.get('action') == 'cancel' else 1
+                except (FileNotFoundError, ValueError, UnicodeError):
+                    return 1
+            for name in sorted(names, key=lambda item: (request_priority(item), item)):
                 self.heartbeat(sf)
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.json", name):
                     continue
-                try:
-                    sf.stat(responses + "/" + name)
-                    continue
-                except FileNotFoundError:
-                    pass
                 waiting_path = str(self.run/'fleet'/('waiting-'+name))
                 waiting = None
                 try:
@@ -1668,6 +2011,7 @@ def main():
     c = json.loads(a.config.read_text(encoding="utf-8"))
     spec = importlib.util.spec_from_file_location("registered_ssh", a.management / "runs/remote-model-agents-20261027/install_binary.py")
     helper = importlib.util.module_from_spec(spec); spec.loader.exec_module(helper)
+    silence_registered_ssh(a.management)
     registered = json.loads((a.management / "tools/ssh/server-inventory.json").read_text(encoding="utf-8"))["servers"]
     permitted = {x["ip"]: x for x in registered if not x["maintenance_forbidden"] and x["server_ai_required"]}
     for host, target in c["targets"].items():

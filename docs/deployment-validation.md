@@ -65,6 +65,61 @@ measurements:
 
 `--pd-probe mixed` 只适用于同一个服务实例具备混合 P/D 证据的部署。`--pd-probe split` 只适用于已经启动 producer/consumer、KV-transfer connector、split front，并提供 `/metrics_snapshot` 和两侧 connector 日志的部署；普通单服务 argv 不是 split case。P/D 角色、拓扑、设备分组或服务入口变化时，另建 case 和 run。
 
+### HIXL 通信配置与传输完成记录
+
+使用 HIXL 的角色先检查设备健康与空闲状态，持有本任务设备锁，并通过 ACL 核对逻辑编号和物理设备。随后在选定的 CANN 环境中生成通信配置：
+
+```bash
+python -m fullnet.hixl_resources \
+  --project <project> \
+  --cann <cann-prefix> \
+  --output <project>/runs/job/generated/hixlep \
+  --physical-device <physical-device>
+```
+
+该命令从 CANN 运行时读取通信端点，结果保存在当前项目的 `runs` 目录。角色启动环境使用生成目录：
+
+```text
+HIXL_LOCAL_COMM_RES_ENABLE=1
+HIXLP_ENDPOINT_PATH=<job>/generated/hixlep
+```
+
+模型启动前调用 `prepare_observer_environment(env, project, job)`，将返回环境传给模型进程，并由它的子进程继承；角色配置和评测前端保存同一套环境。记录机制在当前进程内接入通信方法，保留已安装源码和计算核。实际通信方法的源码结构与支持版本一致时才启用，否则启动失败并保存错误。
+
+若启用多进程 Prometheus observer，应在 Python 导入 metrics 或 connector 之前把 `PROMETHEUS_MULTIPROC_DIR` 指向当前 job 的私有目录，例如 `<job>/private/prometheus-multiproc`；每个 job 使用独立目录，不复用其他 job 的计数文件。hook 回执只有出现 `stage=patched`、目标 `module` 和当前进程 `pid` 时，才说明实际 connector 已完成内存插桩；仅有 `installed` 不能作为命中证据。
+
+P/D 验收按 `prefill_req_id`、`parts`、`ack_addr` 对应两端的传输完成计数，并检查同一请求期间的完整日志。接收端可能在传输失败后重新计算并返回 HTTP 200，因此验收同时要求真实传输完成、发送端确认，以及请求期间没有链路错误或重新计算。
+
+### 模型前的 512B DataDist 通信门
+
+HIXL endpoint 生成、设备健康/空闲、lease 和 ACL 映射均通过后，在加载模型前先运行 `fullnet.datadist_probe`。producer 和 consumer 分别使用自己的 job 输出目录；示例中的主机、端口、物理设备和 job 名都是占位符。
+
+producer：
+
+```bash
+python -m fullnet.datadist_probe \
+  --project <project> --role producer \
+  --host <producer-host> --peer-host <consumer-host> \
+  --http-port <producer-http-port> --kv-port <producer-kv-port> \
+  --endpoint <project>/runs/<producer-job>/generated/hixlep/ub_endpoint_npu_<producer-physical>.json \
+  --output <project>/runs/<producer-job>/communication-preflight.json \
+  --case-id <case-id> --timeout 300
+```
+
+consumer：
+
+```bash
+python -m fullnet.datadist_probe \
+  --project <project> --role consumer \
+  --host <consumer-host> --peer-host <producer-host> \
+  --http-port <producer-http-port> --kv-port <consumer-kv-port> \
+  --endpoint <project>/runs/<consumer-job>/generated/hixlep/ub_endpoint_npu_<consumer-physical>.json \
+  --output <project>/runs/<consumer-job>/communication-preflight.json \
+  --case-id <case-id> --timeout 300
+```
+
+该门使用一层、128 个 `DT_FLOAT` 元素的真实 cache，严格校验 128 个值（512B），再断开 link、注销 cache 并确认 HTTP/KV 端口释放。只有两端都留下真实 `passed`、`ports_released=true` 及清理证据，才允许加载模型和进入完整请求/评测；它是通信前置门，不代表模型精度、性能或整网验收已通过。
+
 ## 多卡、多机和 P/D
 
 跨机 case 使用 `scripts/ops/cross_host_case.py`。私有 manifest 固定模型、角色、主机、预期 rank/world、候选设备及 CPU 准备作业身份。候选进入设备阶段前，需要读取对应的 CPU prepare 回执、源码清单、运行环境与网络探测结果。
@@ -127,3 +182,50 @@ python -B scripts/ops/deployment_matrix.py --project . --task <task> --action fl
 通信错误需要区分通信组初始化成功和第一个 TP AllReduce/AllGather 失败。首个 collective 失败时保留 rank、设备映射和原始日志，根因未确认前不归咎确定的 vendor bug。所有调试和恢复都禁止 NPU 带外 reset、驱动变更和公共环境修改。
 
 `fullnet run` 返回退出码 0 只表示框架任务和评测协议完成，不能单独解释为质量通过或完整部署通过。`quality_status=not_specified` 必须原样保留；外部 CI、交付脚本和人工验收还要检查 `quality_status`、profile、performance、cleanup、设备释放和本任务退出状态。精度、服务性能、设备 profile 和资源清理分别验收；HTTP fixture 的编排结果不能替代真实模型或设备结果。结果查看使用 `fullnet status`、`fullnet report` 及实验目录中的原始状态和报告。
+# P/D 选机与资产准备
+
+跨机 P/D 的公共入口 `scripts/ops/cross_host_case.py` 在读取计划时检查
+`preparation`，检查通过后才查询和提交设备作业。
+
+先从最新服务器登记读取地址，核候选环境实际连接、运行栈及权重目录。
+每个目录在其所在主机执行 `check_local_assets`，保存真实路径、主机、检查时间、
+模型名称、发布版本、dtype、索引要求的分片数与实际分片数。共享权重按真实路径只读使用。
+同一模型的已有资产验证通过后选择 `reuse_readonly`，不再下载或复制。
+
+目的端确实缺少资产时才准备搬运：优先 `server_direct`，保存源端、目的端、
+实测字节数、耗时、时间和成功状态。需要本机中转时选择 `workstation_relay`，
+同时提供直连失败原因和明确的中转授权。不能把 SSH 查询失败写成无空卡，
+也不能把文件存在或大小相同写成资产结构检查通过。数据复制按文件完成状态续接，
+长传输使用普通进程和项目私有 tmux，等待过程不反复调用 AI。
+
+每个 P/D 角色记录硬件 `family`、`device_model`、`connector`、
+`connector_version` 和 `kv_layout`。本框架基础验证要求两端这些字段一致，
+未知信息或 A2/A3 混用在启动前拦截。硬件合同通过后仍执行真实 KV 交接检查。
+在兼容且运行栈和资产就绪的组合中，优先选择健康空闲卡多的环境；
+提交前两次重新查询设备状态。
+
+计划中的准备合同示例（两端分别提供资产记录与角色配置）：
+
+```yaml
+preparation:
+  identity: {model: pangu-7b, revision: release-name, dtype: bf16}
+  asset_inventory:
+    - {host: 192.0.2.1, path: /project/assets/weights/pangu-7b, status: verified,
+       model: pangu-7b, revision: release-name, dtype: bf16,
+       checked_at: 1796000000, shards: 4, expected_shards: 4}
+    - {host: 192.0.2.2, path: /project/assets/weights/pangu-7b, status: verified,
+       model: pangu-7b, revision: release-name, dtype: bf16,
+       checked_at: 1796000000, shards: 4, expected_shards: 4}
+  roles:
+    producer:
+      asset_mode: reuse_readonly
+      hardware: {family: a5, device_model: 950DT, connector: actual-connector,
+                 connector_version: installed-version, kv_layout: actual-layout}
+    consumer:
+      asset_mode: reuse_readonly
+      hardware: {family: a5, device_model: 950DT, connector: actual-connector,
+                 connector_version: installed-version, kv_layout: actual-layout}
+```
+
+这些字段由现场检查填入，示例版本和路径需要替换为实际值。
+新计划使用该合同，旧实验原件和结果保留。
