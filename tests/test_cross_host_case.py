@@ -73,6 +73,16 @@ def write_pd_manifest(tmp_path):
         ],
     }
     path = tmp_path / "pd-case.json"
+    identity = {'model': value['model'], 'revision': 'test-release', 'dtype': 'bf16'}
+    hardware = {'family': 'a5', 'device_model': '950DT', 'connector': 'fixture',
+                'connector_version': '1', 'kv_layout': 'fixture-layout'}
+    value['preparation'] = {
+        'identity': identity,
+        'asset_inventory': [{**identity, 'host': role['host'], 'path': '/readonly/weights',
+                             'status': 'verified', 'checked_at': 1, 'shards': 4, 'expected_shards': 4}
+                            for role in value['roles'].values()],
+        'roles': {name: {'hardware': dict(hardware), 'asset_mode': 'reuse_readonly'} for name in value['roles']},
+    }
     path.write_text(json.dumps(value), encoding="utf-8")
     return path
 

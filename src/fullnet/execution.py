@@ -208,7 +208,7 @@ def _yield_service_paths(run, c, env):
 
 
 def run_experiment(root, model, run_id, *, after_evaluation=None, keep_ready=False,
-                   before_evaluation=None):
+                   before_evaluation=None, pre_model_handoff=None):
     """Execute one frozen plan and return protocol plus acceptance outcomes.
 
     The callback arguments remain source-compatible.  For a new hardware plan
@@ -221,8 +221,17 @@ def run_experiment(root, model, run_id, *, after_evaluation=None, keep_ready=Fal
     if not isinstance(c.get("acceptance_contract"), dict):
         raise ValueError("this legacy experiment is read-only; create a new plan with an acceptance contract")
     current = read_json(run / "state.json")
-    if current["phase"] != "plan":
-        raise ValueError("this experiment has already started; inspect state and create a new run")
+    if pre_model_handoff is None:
+        if current["phase"] != "plan":
+            raise ValueError("this experiment has already started; inspect state and create a new run")
+    else:
+        allowed_handoff_phases = {"plan", "assets", "device_gate", "model_import"}
+        phases = current.get("phases", {})
+        if (current.get("phase") not in allowed_handoff_phases
+                or not isinstance(phases, dict) or "execution" in phases):
+            raise ValueError(
+                "pre-model handoff is only allowed before execution starts"
+            )
     process = None
     result = None
     env = None
@@ -232,7 +241,11 @@ def run_experiment(root, model, run_id, *, after_evaluation=None, keep_ready=Fal
             check_port(c)
             env = private_environment(run, c, root)
             (run / "logs").mkdir(exist_ok=True)
-            run_preflight(run, c, env, root)
+            if pre_model_handoff is None:
+                run_preflight(run, c, env, root)
+            else:
+                from .acceptance import reuse_pre_model_preflight
+                reuse_pre_model_preflight(run, pre_model_handoff)
             for change in c["resolved_changes"]:
                 argv = change["spec"]["verify_argv"]
                 append_json(run / "commands.jsonl", {"phase": "change_verify", "argv": argv, "at": utc()})

@@ -42,6 +42,7 @@ def _load_module(name: str, path: Path):
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 from scripts.ops import recover_framework as RECOVER  # noqa: E402
+from fullnet.deployment_preparation import validate_pd_preparation
 
 BRIDGE = _load_module("cross_host_registered_fleet_bridge",
                      PROJECT_ROOT / "scripts/ops/registered_fleet_bridge.py")
@@ -183,9 +184,15 @@ def load_case_spec(path: Path) -> dict:
             raise CaseContractError(f"candidate {role}@{host} has an incomplete CPU gate")
         normalized_candidates.append({**raw, "role": role, "host": host,
                                       "device_ids": sorted(set(device_ids)), **gates})
-    return {**value, "case_id": case_id, "scenario": scenario, "model": model, "world_size": world,
+    normalized = {**value, "case_id": case_id, "scenario": scenario, "model": model, "world_size": world,
             "expected_ranks": expected_ranks, "roles": normalized_roles,
             "candidates": normalized_candidates}
+    if scenario != 'multi_host_tp':
+        try:
+            normalized['preparation_decision'] = validate_pd_preparation(normalized)
+        except ValueError as exc:
+            raise CaseContractError(str(exc)) from exc
+    return normalized
 
 
 def _path_under(path: Path, root: Path, label: str) -> Path:

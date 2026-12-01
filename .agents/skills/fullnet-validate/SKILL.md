@@ -17,6 +17,14 @@ GLM 或任务脚本的起始 `cwd` 可能是 controller/task 目录，不要把�
 
 ## 运行前与续接检查
 
+- 跨机P/D的等待、二次现场确认、提交和启动观察，统一用 `scripts/ops/autonomous_pd.py` 与 `scripts/ops/fleet_pd_driver.py`；任务只保存 `PD_DRIVER_CONFIG.json` 和模型入口。具体合同见 [连续队列](../../../docs/background-jobs.md#连续-pd-队列)。不要为每个任务复制等待器，或在发现空卡后退出并等AI提交。
+- 设备任务放行前，实际调用配置构造函数及 `freeze_contract`，覆盖入口的真实 argv 和子模式分发；`py_compile` 只检查语法。正式预检在模型加载前执行。已加载模型的前端续接应复核同一实验的原始预检记录，不把已占卡写成空闲，也不重新执行要求空卡的启动门。
+- 队列恢复先接回保存的 request/job，包括尚未收到远端创建回执的请求；只为缺失角色找卡，保留已提交角色身份。启动验收读取绑定当前作业的真实模型 PID 和权重加载日志。后续评测与清理由普通进程续接；失败、超时和中断调用本任务清理，保留业务首错与清理结果。
+- 新一批部署前，检查本 case 的全部原始 run 请求，包括旧状态文件未列出的请求。旧排队请求先持久取消；旧作业须确认 wrapper 与模型进程均退出。端口检查在模型 Popen 前执行，端口被占用时保留占用证据并停止，不终止未知进程。失败队列通过 `autonomous_pd.py --recover-failed` 执行清理和归档后恢复，禁止手工清空 entries 跳过门禁。
+- 等待空卡、模型就绪、精度完成和清理完成由普通队列程序承担。GLM 只处理有明确首错的修复或一次性提交，提交后结束；禁止通过 sleep/反复读取状态等待。每次 GLM 调用设明确轮次与费用上限，额度拒绝不自动反复重试。
+
+- 跨机P/D必须先完成 `docs/deployment-validation.md` 的 `preparation` 合同，并通过公共 `cross_host_case.py --action validate`。从最新登记地址查现场，先核所有候选的现成权重与运行栈，执行目标端 `check_local_assets` 后优先只读复用；缺资产才做服务器直传测速，显式直传失败与中转授权齐全才用本机中转。两端硬件family/model、connector版本及KV layout一致，未知或A2+A3混用在加载前停止。在兼容且就绪的组合中按健康空闲卡数量优先选机，提交前两次即时复查。传输等待交给普通脚本，不反复调用AI。
+
 - 跨目标复用 runtime 前，核 Python SOABI/架构、glibc、libstdc++ 符号和 native wheel/扩展的 Torch/PTA ABI、链接依赖；不兼容二进制不能直接搬用，不升级系统库来迁就它。
 
 - 用 selected venv 的原始绝对 executable，保留 `sys.prefix`、实际源码、插件过滤与最终 `classfile`。按服务真实 `--model` 上下文执行下节类导入；仅查包 metadata 或 wheel 存在不足以放行。
@@ -87,6 +95,7 @@ GLM 或任务脚本的起始 `cwd` 可能是 controller/task 目录，不要把�
 
 - `recover_framework.py` 的 Python 函数调用可用 `devices=[]` 表示无设备任务；CLI 不要写 `--devices []`（`[]` 不是整数，会被 argparse 拒绝）。CPU 诊断照抄：`python3 -B scripts/ops/recover_framework.py --project <project> --task <task> --action fleet-submit --request-id <id> --fleet-action run --host <host> --job <job> --fleet-script repair/<probe>.py --devices --args-json '["--cpu-only"]'`；设备任务写成 `--devices 1 2 ...`；省略整个 `--devices` 必须在写队列前失败。请求文件采用任务目录内的原子写。fleet runner 会在设备任务执行前检查健康和空闲，broker 会检查 protected devices；业务状态读取与 controller/broker 心跳分离。
 - 新 plan 的预检、smoke、适用的 KV 检查和测量按阶段合同执行。执行者检查原始请求、设备数据和资源释放证据，处理具体失败；阶段缺项保留 `INCOMPLETE` 与原因。旧实验按原记录独立复核。
+- 分离部署由角色先完成空闲设备预检再启动模型；独立评测复用绑定该模型 PID、创建时间、命令和设备的原始预检记录。换生产端主机时，先在新生产端准备冻结评测输入，核对实际 host/job 和终态，再进入两次选卡检查。模型占卡后不重复要求该卡空闲。
 
 `fleet/responses/<run-request>.json` 中的 `submitted=true` 表示远端作业已创建；必须另发 status request，再读取该 job 的 `state`、`exit`、`failure` 与结果文件，才能判断阶段结果。Bash 使用管道时启用 `pipefail`，禁止用 `head`、`|| true` 或末端命令的 0 掩盖上游失败；有界输出沿用现有 helper。
 

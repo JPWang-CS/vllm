@@ -17,6 +17,9 @@ GLM 或任务脚本的起始 `cwd` 可能是 controller/task 目录，不要把�
 
 ## 环境与恢复的固定检查
 
+- `Address already in use` 先读取当前及历史 case 的全部请求和进程身份，核对端口实际持有者。旧请求可能仍在排队，当前 entries 为空不能证明没有旧作业；使用持久取消标记与实际进程退出检查。只取消本 case 绑定的请求，不杀占用端口的未知进程，也不靠换端口掩盖残留任务。
+- 日常状态查询和等待交给普通程序；给 GLM 的修复上下文包含首错、对应作业、代码位置及所需产物。一次性提交后退出，避免重复加载长对话进行状态轮询。
+
 - profiler 准备记录不等于可解析：模型 Popen 前必须用实际 launch env 完成选定 Python 的 SQLite 与官方 Python CLI 命令族探测。解析失败优先恢复已有 raw；import、summary、timeline、显式 rank/device verify 各自留收据，不能因父 exit0 或已有一端 CSV 通过而交付。
 
 - broker 脚本的非代码依赖放在 `repair/staging-manifest.json` 或脚本同名 `.dependencies.json` 的 `files` 列表中（路径从任务根开始，如 `repair/source/contract.json`）。提交时检查文件为任务内普通文件，并核传输后的存在、大小与内容；缺失就阻断提交，不把 JSON 改写成 Python 绕过 staging。
@@ -57,6 +60,20 @@ GLM 或任务脚本的起始 `cwd` 可能是 controller/task 目录，不要把�
 ### P/D 请求成功但传输失败
 
 P/D 在 smoke 后先用真实请求检查 KV，再进入固定评测。按同一请求和测量窗口关联两侧传输完成记录、成功计数变化与日志；配置、connector 注册日志、`request_prefill_kv_computed_tokens` 和 HTTP 成功都不能单独证明 transfer completed。消费侧可能在 KV 加载失败后重算并返回 HTTP 200，因此窗口内失败计数增加，或出现 link failure、`fail_pull`、KV 失败后 recompute，均拒收本次传输并停止后续评测；缺少完成证据时保持待验收。
+
+适用角色在健康、空闲、lease 和 ACL 物理/logical 映射通过后，可用项目私有 CLI 生成真实 HIXL 本地资源：
+
+```bash
+python -m fullnet.hixl_resources \
+  --project <project> \
+  --cann <cann-prefix> \
+  --output <project>/runs/job/generated/hixlep \
+  --physical-device <physical-device>
+```
+
+角色环境显式设置 `HIXL_LOCAL_COMM_RES_ENABLE=1` 和对应 job 的 `HIXLP_ENDPOINT_PATH`。`prepare_observer_environment(env, project, job)` 必须同时用于模型 Popen 及其 spawn 子进程，并将同一环境冻结到配置；不能依赖未知的继承环境。observer 只在实际 connector 方法通过 source 匹配后启用，纯记录事件，不改 installed connector 或计算核；source 不匹配时 fail closed。
+
+完成计数必须按 `prefill_req_id`、`parts`、`ack_addr` 在 producer/consumer 两端成对关联，并和完整失败日志窗口一起验收。HTTP 200、模型返回、或 consumer 发生 recompute 都不能代替真实 KV 完成计数；任一计数缺失、标签不匹配、pull/link 失败或 recompute 均保持 `NOT_PROVEN`。
 
 旧 probe 的 passed 与这些失败证据冲突时，保留原始 state/probe，另存独立拒收结论；先修实际调用方的前置检查和测量拒绝门，再按授权复验。文档顺序不代表代码已经自动执行该门，也不证明任何后续 case 已通过设备验收。
 
