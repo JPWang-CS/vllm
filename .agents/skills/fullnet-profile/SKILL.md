@@ -5,6 +5,8 @@ description: 对已通过正确性检查的模型实验采集整网与设备性�
 
 # 整网性能与算子归因
 
+精度与采集共用一次模型启动和清理。需要 profile 但跳过性能测试时，在新计划的 `measurements.deferred_stages` 中仅填写 `performance`。已有采集先通过 `fullnet profile inspect/export/verify` 恢复与核对，再用 `fullnet profile view` 生成离线时间线；实现随 `fullnet` 安装，旧 skill 脚本仅保留兼容入口。设备 kernel timeline 与算子内部 PipeTimeline 分开标注。
+
 先读取冻结配置、精度结果、服务参数和基线引用。新实验由 `fullnet plan` 固定必做阶段，`fullnet run --model <model> --run <run>` 自动执行合同中的测量项；`--profile`、`--performance`、`--pd-probe mixed|split` 保留显式入口。P/D 的真实 KV 检查在 smoke 后、固定评测前完成。profile/performance 使用冻结的 `measurements`、负载和计数；功能优先的计划用 `--quality-only` 明确延后。阶段验收见 [实验阶段与验收](../../../docs/acceptance-contract.md)。
 
 profile 优先配置 `VLLM_TORCH_PROFILER_DIR`；使用 `--profiler-config` 时按目标 vLLM 的 help 填写 JSON 或参数值。`run_experiment` 在真正 Popen 前，以实际 launch env 验证选定 Python 的 SQLite、官方 Python CLI 命令族和任务输出目录。缺配置时补齐后新建 plan，保留原实验记录。

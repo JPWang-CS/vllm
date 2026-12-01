@@ -184,6 +184,9 @@ def main(argv=None):
     p.add_argument("--root", type=Path, default=Path.cwd())
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor")
+    cmd = sub.add_parser("profile", add_help=False,
+                         help="Inspect, export, verify or view saved device profiles without running a model")
+    cmd.add_argument("profile_args", nargs=argparse.REMAINDER)
     cmd = sub.add_parser("export")
     cmd.add_argument("--model", required=True)
     cmd.add_argument("--run", required=True)
@@ -231,6 +234,9 @@ def main(argv=None):
         root = args.root.resolve()
         if args.command == "doctor":
             result = doctor()
+        elif args.command == "profile":
+            from .profile_recovery import main as profile_main
+            return profile_main(args.profile_args)
         elif args.command == "export":
             result = export_run(root, experiment(root, args.model, args.run), args.destination)
         elif args.command == "configure":

@@ -1,35 +1,73 @@
-# 性能分析
+# 性能与设备流水分析
 
-性能分析必须建立在同条件的正确性结果之上。模型质量、服务性能、设备区间和算子收益分别记录，不能用其中一项替代另一项。
+模型只启动一次。环境、权重、设备检查和服务就绪沿用部署流程；固定评测完成后，在同一个服务进程上开启采集、发送采样请求、停止采集，再导出设备数据。最后统一停止模型并验证资源释放。
 
-## 服务性能
+## 同一次运行中选择阶段
 
-当前仓库通过实际引擎 CLI 执行服务 benchmark。采样前在目标环境运行：
+`fullnet plan` 冻结阶段和负载，`fullnet run` 按计划执行。服务性能测试与设备 profile 独立选择。只采 profile、跳过性能测试时，在计划配置中填写：
 
-```bash
-python -B -m vllm.entrypoints.cli.main bench serve --help
+```yaml
+measurements:
+  deferred_stages: [performance]
+  profile_workload:
+    input: 4096
+    output: 128
+    concurrency: 1
 ```
 
-固定模型、权重、模板、输入长度、输出长度、请求数、warmup、并发、采样参数和设备。保留实际 argv、原始 JSON、详细结果及失败请求。部署矩阵的固定合同是每组 `requests=32`、`warmups=2`、6 组 workload；改变合同必须创建新的实验并说明原因。
+输入和输出预算须满足模型上下文限制，设备、rank 和采集目录按实际部署填写。不要使用 `quality-only` 代替这一选择：它会同时延后性能和 profile。
 
-报告同时给出 TTFT、TPOT、ITL、端到端时延、吞吐和失败数。设备算子区间不能直接写成请求时延收益；强制输出长度的性能数据也不能代替正常生成质量。
+```bash
+fullnet plan --config models/<model>/configs/<config>.yaml --run <run>
+fullnet run --model <model> --run <run>
+fullnet status --model <model> --run <run>
+```
 
-## 设备 profile
+采集工具在模型启动前准备。框架用服务实际使用的 Python 和环境检查 SQLite、官方解析入口、输出目录和预期设备合同。固定评测的质量门槛沿用原合同；阶段未放行时报告具体原因。
 
-设备采集由模型 runner 调用 `src/fullnet/measurements.py` 的 `collect_profile` 完成，仓库没有独立的 `fullnet profile` 子命令。服务侧 profiler 必须覆盖目标服务进程；只包裹 HTTP 客户端通常不能得到远端服务的 device kernel。
+## 设备采集与原始数据
 
-采样前检查当前 `msprof` 或 `torch_npu` 的 `--help`，把预热、采集区间、开始/停止条件和输出目录写入任务记录。任务至少保留：
+服务端 profiler 覆盖实际模型 Worker。开始采集后发送固定采样负载，结束后停止采集。保存各 rank 的原始 `PROF_*`、实际命令、退出码和日志。
 
-- `performance/profile-commands.json`：实际调用 argv、退出码和失败阶段；
-- `performance/profile-artifacts.json`：原始文件和设备证据索引；
-- `trace_view.json` 或 `kernel_details.csv`：原始设备 trace 或 kernel 表。
+| 产物 | 内容 |
+|---|---|
+| `performance/profile-commands.json` | 采样命令、退出码和失败阶段 |
+| `performance/profiler-tools.json` | 实际解析工具、Python 和环境准备结果 |
+| `performance/profile-artifacts.json` | 设备事件与导出文件索引 |
+| 原始 `PROF_*` | 设备采集原件 |
+| 官方 kernel CSV、timeline JSON | 计算、通信和时间线的原始导出 |
 
-设备 profile 只有在索引发现正时长的设备 kernel 事件，或 kernel CSV 中存在带设备/任务类型的非空 kernel 行时才接受。CPU trace、空 CSV 和无法识别设备字段的文件保留在原路径，但状态记为 `not_accepted`。
+逐 rank 核对 raw、CSV、timeline 的设备编号与正时长计算任务。通信、AICPU 和 Host 事件分别统计。仅有 CPU trace 的采集保留原件并记录缺少设备证据。
 
-profile daemon 或解析失败时，保留 task 副本和原始 trace，从采集目录离线恢复。先用现场版本的 `msprof --help` 确认可用的离线 `import` 与 `op_summary` 方法，再沿 `profile-commands.json` 记录的实际参数生成索引。离线恢复出的行数和设备字段需要写回 `profile-artifacts.json` 并重新检查；它不能替代修复后的远端重跑，也不能把 CPU trace 变成 device profile。
+## 从已有数据继续
 
-## 归因与对照
+以下入口不启动模型，也不发起设备计算。安装后的 `fullnet` 包包含恢复实现；项目 Skill 使用同一个入口。
 
-按服务时间线拆分设备计算、通信、Host 提交、空闲和端到端阶段。profile replay 只提供离线归因，和线上服务性能分开报告。
+```bash
+fullnet profile inspect /path/to/saved-capture --output /path/to/task/inspection.json
+fullnet profile export --source /path/to/saved-capture \
+  --output /path/to/task/recovered \
+  --cann-root /path/to/selected-cann --python /path/to/model-python
+fullnet profile verify /path/to/task/recovered \
+  --expected-profs 2 --expected-devices 0 1 \
+  --output /path/to/task/profile-verification.json
+```
 
-原生与替换保持同一模型、输入、输出、并行、设备和采样次数。先确认替换命中和精度，再比较算子设备时间、整网请求时间、TTFT/TPOT、吞吐、显存和失败数。换卡或改变并行布局后，原生基线与候选必须整组重测；历史结果不能充当当前卡的测量。
+先检查已有数据：raw 存在但导出失败时，在新目录恢复；导出已经完成时，直接验收。官方 Python CLI 逐份执行 import、summary、timeline，保留父子进程错误和每个步骤的日志。`EXPORTED` 表示导出完成，`verify` 的 `PASS` 才表示预期 rank、设备和计算计数满足合同。
+
+原始采集保持只读。更换解析环境后使用新的恢复目录，保留前次错误和中间产物。恢复完成后将新产物接入对应实验的 profile 索引。
+
+## 查看真实时间线
+
+```bash
+fullnet profile view /path/to/msprof_trace.json \
+  --output /path/to/task/timeline.html
+```
+
+HTML 离线打开，支持缩放、右键拖动和左键选区，显示选区时长与事件明细。大文件可用 `--start-us`、`--end-us` 指定原始时间范围，`--max-events` 控制页面承载量；页面记录实际覆盖范围及保留数量，原始文件继续保存。
+
+设备 kernel timeline 展示算子与通信的实际区间；算子内部搬入、Vector、Cube 等流水需要对应的 PipeTimeline 采集。跨主机时间线分别保留原始时钟，只有共同时间依据成立时才分析跨机重叠。
+
+## 原生与替换对照
+
+固定模型、权重、输入、输出、并行布局、设备和采样条件，先确认替换命中和数值结果，再比较设备算子时间及端到端指标。报告同时保存样本数、失败数和显存使用。profile 用于解释时间分配，正式性能测试用于比较吞吐与延迟。

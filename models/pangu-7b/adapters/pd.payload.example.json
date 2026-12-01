@@ -1,0 +1,30 @@
+{
+  "mode": "producer",
+  "case_id": "pangu-pd",
+  "request_id": "producer-attempt-01",
+  "producer_host": "prefill-host",
+  "consumer_host": "decode-host",
+  "board_id": 0,
+  "physical_id": 0,
+  "runtime_device": 0,
+  "expected_samples": 48,
+  "model_path": "/project/assets/weights/pangu-7b",
+  "runtime": {
+    "stack_root": "/project/runtime",
+    "python": "/project/envs/model/bin/python",
+    "cann_set_env": "/project/envs/cann/set_env.sh",
+    "cann_prefix": "/project/envs/cann",
+    "network_interface": "actual-interface"
+  },
+  "service_ports": {
+    "producer": 24001, "consumer": 24002, "proxy": 24003,
+    "front": 24004, "log_mirror": 24005,
+    "producer_kv": 24100, "consumer_kv": 24200
+  },
+  "preflight_ports": {"http": 24301, "producer_kv": 24400, "consumer_kv": 24500},
+  "frozen_inputs": {
+    "dataset": "/project/runs/inputs/all.jsonl",
+    "constants": "/project/runs/inputs/constants.py",
+    "evaluation_contract": "/project/runs/inputs/evaluation.json"
+  }
+}
