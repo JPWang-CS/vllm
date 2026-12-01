@@ -30,3 +30,16 @@ def test_wait_rechecks_busy_device_but_not_other_errors(tmp_path, monkeypatch):
     bad = subprocess.CompletedProcess([], 1, '', 'health is not OK')
     monkeypatch.setattr(acceptance, '_npu_smi_probe', lambda *args: ([], bad))
     assert acceptance._npu_smi_probe_wait(tmp_path, {}, {}, {'wait_seconds': 30}, {}, tmp_path, 'nonce')[1] is bad
+
+
+def test_zero_budget_returns_busy_result_without_retry(tmp_path, monkeypatch):
+    calls = []
+    busy = subprocess.CompletedProcess([], 1, 'selected proc output',
+                                       'target NPU 1 is occupied or process visibility is unconfirmed')
+    def probe(*args):
+        calls.append(True)
+        return [], busy
+    monkeypatch.setattr(acceptance, '_npu_smi_probe', probe)
+    monkeypatch.setattr(acceptance.time, 'sleep', lambda _: pytest.fail('zero budget must not sleep'))
+    assert acceptance._npu_smi_probe_wait(tmp_path, {}, {}, {}, {}, tmp_path, 'nonce')[1] is busy
+    assert len(calls) == 1
