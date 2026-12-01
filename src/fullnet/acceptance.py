@@ -567,8 +567,9 @@ def _npu_smi_probe(run, config, contract, spec, env, root, nonce):
         if health.returncode or proc.returncode:
             return [tool, "info", "-t", "health/proc-mem", "-i", str(board)], subprocess.CompletedProcess(
                 [tool, "info", "-t", "health/proc-mem", "-i", str(board)],
-                health.returncode or proc.returncode, health.stdout + proc.stdout,
-                health.stderr + proc.stderr)
+                health.returncode or proc.returncode,
+                full_info.stdout + health.stdout + proc.stdout,
+                full_info.stderr + health.stderr + proc.stderr)
         text = (full_info.stdout + full_info.stderr + health.stdout + health.stderr
                 + proc.stdout + proc.stderr)
         try:
