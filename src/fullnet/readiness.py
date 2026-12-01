@@ -6,7 +6,7 @@ import re
 class StartupLogGuard:
     """Read bounded chunks; warnings and traceback source text are not fatal."""
 
-    _level = re.compile(r"\b(?:ERROR|CRITICAL)\b")
+    _level = re.compile(r"\b(?:DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\b")
     _markers = ("WorkerProc hit an exception.", "EngineCore failed to start.",
                 "Engine core initialization failed")
 
@@ -42,5 +42,6 @@ class StartupLogGuard:
 
     def _check_line(self, raw):
         line = raw.decode("utf-8", errors="replace")
-        if self._level.search(line) and any(marker in line for marker in self._markers):
+        level = self._level.search(line)
+        if level and level.group() in {"ERROR", "CRITICAL"} and any(marker in line for marker in self._markers):
             raise RuntimeError(f"model startup failed; {self.path}: {line[-2000:]}")
