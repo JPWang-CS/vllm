@@ -11,7 +11,8 @@ def test_fatal_worker_with_live_api(tmp_path):
 
 def test_warning_source_and_partial_line(tmp_path):
     path = tmp_path / "service.log"
-    path.write_text("WARNING EngineCore failed to start.\nINFO failures=0\n")
+    path.write_text("WARNING EngineCore failed to start.\nINFO failures=0\n"
+                    "WARNING quoted ERROR WorkerProc hit an exception.\n")
     guard = StartupLogGuard(path)
     guard.check()
     with path.open("a") as stream:
