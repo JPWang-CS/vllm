@@ -23,3 +23,11 @@
 不自动 commit/push，不记录认证信息，不做例行文件哈希。实现后运行项目内测试及离线流程，再进行真实设备验收。
 
 新任务启动前同步已发布 main 的框架源码，并核对实际加载路径。远端源码副本使用项目内的已发布快照与 `.runtime/framework-source.json`，按实际内容核对；不得仅凭分支名称或文件存在判断更新完成。旧 broker 的内存源码与磁盘不一致时拒绝新 run；已有运行任务不热更新、不重启。源码差异先保存在本任务内，不修改权重、环境、私有配置或实验记录。
+
+## 按执行框架选择入口
+
+- PanGu 训练：读取 train/pangu/SKILL.md，训练通过 launch.py 和训练回调采集，不调用推理服务测量接口。
+- vLLM Ascend 推理：读取 inference/vllm-ascend/SKILL.md。
+- vLLM GPU 推理：读取 inference/vllm/SKILL.md。
+
+三个能力单元可独立迁移；外部源码、环境、数据与输出显式配置。既有 fullnet CLI、models 和推理实验归档保持兼容。训练结果先逐 rank 验证，再纳入项目索引，不宣称已具备多 rank 时钟校准。

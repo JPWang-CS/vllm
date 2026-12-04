@@ -1,0 +1,38 @@
+{
+  "source_root": "/project/external/pangu",
+  "python": "/project/env/bin/python",
+  "environment_entry": "/project/env/activate.sh",
+  "data_path": "/project/data",
+  "tokenizer_path": "/project/tokenizer",
+  "output_root": "/project/runs/train-profile",
+  "world_size": 8,
+  "profile_ranks": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "train_steps": 20,
+  "profile_step_start": 5,
+  "profile_step_end": 10,
+  "profile_with_stack": false,
+  "dynamic_profile": false,
+  "launch_args": [
+    "--model",
+    "MODEL_RECIPE",
+    "--device",
+    "B2",
+    "--sequence-lens",
+    "4K",
+    "--data-url",
+    "/project/data",
+    "--tokenizer-model",
+    "/project/tokenizer",
+    "--obs-save-path",
+    "/project/runs/train-profile"
+  ]
+}

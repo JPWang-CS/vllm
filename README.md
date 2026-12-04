@@ -140,6 +140,20 @@ fullnet report --model workflow-fixture --run workflow-001
 | 固定必做阶段、质量与完整验收 | [实验阶段与验收](docs/acceptance-contract.md) |
 | 按阶段定位失败 | [调试方法](docs/debugging.md) |
 
+## 训练与推理能力目录
+
+| 执行框架 | 入口 | 用途 |
+|---|---|---|
+| PanGu 训练 | [train/pangu](train/pangu/README.md) | 正式训练、逐 rank 算子明细和设备流水 |
+| vLLM Ascend 推理 | [inference/vllm-ascend](inference/vllm-ascend/README.md) | NPU 部署、精度及设备性能采集 |
+| vLLM 推理 | [inference/vllm](inference/vllm/README.md) | GPU 部署、精度及设备性能采集 |
+
+每个目录均有 SKILL.md，可整体复制到其他项目并配置外部运行环境。模型大小、减层与并行配方继续放在 models/，已有推理 CLI 和实验记录继续沿用。训练采集直接使用训练回调，推理使用服务采集接口。
+
+## 开发检查
+
+在仓库根目录使用已安装 test 依赖的 Python 执行 `python -m pytest`。可迁移训练单元的测试另在 `train/pangu` 执行 `python -m unittest discover -s tests -v`。
+
 ## License
 
 [Apache License 2.0](LICENSE)
