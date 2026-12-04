@@ -27,12 +27,7 @@
     "--device",
     "B2",
     "--sequence-lens",
-    "4K",
-    "--data-url",
-    "/project/data",
-    "--tokenizer-model",
-    "/project/tokenizer",
-    "--obs-save-path",
-    "/project/runs/train-profile"
-  ]
+    "4K"
+  ],
+  "mode": "profile"
 }
