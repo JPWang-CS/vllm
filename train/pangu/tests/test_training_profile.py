@@ -19,7 +19,7 @@ class TrainingProfileTests(unittest.TestCase):
         self.config = dict(source_root=str(self.root), python=str(self.root/"python"),
                            environment_entry=str(self.root/"env"), data_path=str(self.root/"data"),
                            tokenizer_path=str(self.root/"tokenizer"), launch_args=["--model", "test"],
-                           world_size=1, profile_ranks=[0], profile_step_start=0, profile_step_end=1, train_steps=2)
+                           output_root=str(self.root/"output"), world_size=1, profile_ranks=[0], profile_step_start=0, profile_step_end=1, train_steps=2)
         (self.root/"trace.json").write_text(json.dumps({"traceEvents":[{"ph":"X", "cat":"kernel", "ts":0, "dur":3}]}))
         (self.root/"ops.csv").write_text("name,duration\nkernel,3\n")
         self.manifest = dict(training_exit_code=0, completed_steps=2, training_log="training.log",
@@ -27,6 +27,40 @@ class TrainingProfileTests(unittest.TestCase):
 
     def test_prepare_uses_real_entry(self):
         self.assertEqual(module.prepare(self.config)["argv"][1], "launch.py")
+
+    def test_environment_sources_entry(self):
+        self.config["mode"] = "environment"
+        preview = module.prepare(self.config)
+        self.assertEqual(preview["argv"][-1], "--help")
+        self.assertIn("source ", preview["bash_script"])
+
+    def test_smoke_disables_profile(self):
+        self.config["mode"] = "smoke"
+        self.assertIn("--no-profile", module.prepare(self.config)["argv"])
+
+    def test_smoke_verifies_without_trace(self):
+        self.config["mode"] = "smoke"
+        self.manifest.pop("ranks")
+        self.assertEqual(module.verify(self.config,self.manifest,self.root)["status"], "VERIFIED_TRAINING_MANIFEST")
+
+    def test_duplicate_rejected(self):
+        self.config["launch_args"] += ["--model=other"]
+        with self.assertRaises(ValueError): module.prepare(self.config)
+
+    def test_managed_conflict_rejected(self):
+        self.config["launch_args"] += ["--train-iters", "100"]
+        with self.assertRaises(ValueError): module.prepare(self.config)
+
+    def test_effective_mismatch_rejected(self):
+        with self.assertRaises(ValueError): module.check_effective(self.config, {"train-iters": 1})
+
+    def test_effective_profile_matches(self):
+        value = {"train-iters": "2", "profile": " ", "profile-ranks": "0", "profile-step-start": "0", "profile-step-end": "1"}
+        self.assertEqual(module.check_effective(self.config, value)["status"], "EFFECTIVE_ARGS_MATCH")
+
+    def test_official_extension_preserved(self):
+        self.config["launch_args"] += ["--recompute-granularity", "full"]
+        self.assertIn("--recompute-granularity",module.prepare(self.config)["argv"])
 
     def test_warmup_must_fit(self):
         self.config["train_steps"] = 1
