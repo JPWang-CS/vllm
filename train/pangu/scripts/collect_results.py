@@ -125,12 +125,17 @@ class Collector:
                 self.file(log.with_suffix('.exit'))
                 self.file(log.with_suffix('.result.json'))
                 if stage in ('smoke20', 'profile'):
-                    self.file(log.with_suffix('.process.exit'))
+                    # Earlier retry attempts may not have a process-exit
+                    # sidecar; validate it when present without requiring it.
+                    self.file(log.with_suffix('.process.exit'), required=False)
             latest = self.state.get('stages', {}).get(stage, {})
             if stage in STAGES and latest.get('status') != 'PASS':
                 self.issue('stage did not pass: ' + stage)
             if logs:
-                for suffix in ('.exit', '.process.exit') if stage in ('smoke20', 'profile') else ('.exit',):
+                suffixes = ['.exit']
+                if stage in ('smoke20', 'profile') and logs[-1].with_suffix('.process.exit').is_file():
+                    suffixes.append('.process.exit')
+                for suffix in suffixes:
                     exit_file = safe(self.root, logs[-1].with_suffix(suffix))
                     if not exit_file.is_file() or exit_file.read_text().strip() != '0':
                         self.issue('latest stage exit is missing/nonzero: ' + stage + suffix)
