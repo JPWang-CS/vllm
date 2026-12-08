@@ -1,0 +1,7 @@
+{
+  "objects": [
+    {"uri": "obs://<bucket>/<prefix>/image.tar.gz", "output": "<task-root>/artifacts/image.tar.gz", "expected_size": 6261242561},
+    {"uri": "obs://<bucket>/<prefix>/manifest.json", "output": "<task-root>/artifacts/manifest.json"},
+    {"uri": "obs://<bucket>/<prefix>/README.md", "output": "<task-root>/artifacts/README.md"}
+  ]
+}

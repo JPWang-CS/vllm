@@ -1,0 +1,82 @@
+{
+  "recipe": "full_3b",
+  "status": "validated_8card_b2",
+  "model": "3B",
+  "source_configs": {
+    "model": "config/llm/3B/model_3B_seq_4K.yaml",
+    "train": "config/llm/3B/model_3B_seq_4K_train.yaml",
+    "accelerate": "config/llm/3B/model_3B_seq_4K_device_B2_accelerate.yaml"
+  },
+  "architecture": {
+    "layers": 28,
+    "hidden_size": 2048,
+    "ffn_hidden_size": 9216,
+    "attention_heads": 16,
+    "query_groups": 4,
+    "kv_channels": 128,
+    "sequence_length": 4096,
+    "vocab_size": 153376,
+    "engram": false,
+    "mhc": false
+  },
+  "parallel": {
+    "world_size": 8,
+    "tensor_parallel": 4,
+    "data_parallel": 2,
+    "pipeline_parallel": 1,
+    "global_batch_size": 8,
+    "micro_batch_size": 1
+  },
+  "runtime_contract": {
+    "dtype": "bf16",
+    "recompute_granularity": "full",
+    "recompute_num_layers": 1,
+    "use_distributed_optimizer": true,
+    "overlap_param_gather": true,
+    "overlap_grad_reduce": true,
+    "fix_release_input_after_recompute": true,
+    "use_fsdp2": false,
+    "remove_arguments": [
+      "tokenizer-not-use-fast"
+    ]
+  },
+  "validation": {
+    "train_steps": 20,
+    "profile_step_ids": [
+      6,
+      7
+    ],
+    "official_precision_runs": 2,
+    "official_precision_steps_per_run": 20,
+    "device": "B2"
+  },
+  "note": "完整 3B 的结构来自正式 YAML；本次只把验证步数和全局 batch 缩小到可验收范围，不把 4 层 H512 减层参数带入。",
+  "tokenizer_contract": {
+    "use_fast": true,
+    "vocab_size": 149600,
+    "model_padded_vocab_size": 153376,
+    "eos_token_id": 148900,
+    "reason": "Use the tokenizer paired with the prepared training data; select through official remove-arguments option."
+  },
+  "validation_record": {
+    "date": "2026-12-07",
+    "hardware": "8x910B2",
+    "pipeline": "PASS",
+    "precision": "PASS: two runs x 20 steps, loss/gradnorm hex matched",
+    "profile_ranks": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "profile_step_ids": [
+      6,
+      7
+    ],
+    "record": "runs/pangu-full3b-20261207-b2/delivery-acceptance.json"
+  }
+}
