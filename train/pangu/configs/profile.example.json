@@ -2,6 +2,7 @@
   "source_root": "/project/external/pangu",
   "python": "/project/env/bin/python",
   "environment_entry": "/project/env/activate.sh",
+  "profile_yaml": "/project/external/pangu/config/llm/3B/model_3B_seq_4K_train.yaml",
   "data_path": "/project/data",
   "tokenizer_path": "/project/tokenizer",
   "output_root": "/project/runs/train-profile",
@@ -21,6 +22,7 @@
   "profile_step_end": 10,
   "profile_with_stack": false,
   "dynamic_profile": false,
+  "remove_arguments": [],
   "launch_args": [
     "--model",
     "MODEL_RECIPE",

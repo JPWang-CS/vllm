@@ -16,12 +16,12 @@ environment 调用官方 launch.py --help；smoke 使用正式训练入口并关
 
 当前 launch.py 的 get_args 选择模型、训练和 accelerate YAML。_launch_inputs 依次合并 process_launch_args、process_args、process_unknown_args，最后应用 remove-arguments。透传参数覆盖同名 YAML 项；remove-arguments 在最终字典移除对应项。升级源码后重新核对这些函数。
 
-smoke 传 --no-profile 并移除 profile、dynamic-profile、profile-with-stack。profile 显式传 profile、ranks、start/end，移除 dynamic-profile 与 profile-with-stack。多 rank 以一个空格分隔字符串传给 launch.py，官方生成下层命令时展开为整数列表；这依赖当前 process_unknown_args 和 _build_launch_command 行为。
+smoke 传 --no-profile 并移除 profile、dynamic-profile、profile-with-stack。profile 只传 profile、start/end；全 rank 由正式 train YAML 的 `train_config.profile.ranks: all` 负责，不能把多 rank 拼成 CLI 字符串。effective args 中实际 rank 可能是整数 list，例如 `[0, 1, 2, 3, 4, 5, 6, 7]`。该检查依赖 PyYAML 读取正式配置结构。
 
 从官方 start cmd 日志或最终 start_ars 提取 JSON 映射，保留原文与提取方法，再用 check-effective 检查。例子：
 
 ```json
-{"train-iters": 20, "profile": " ", "profile-ranks": "0 1", "profile-step-start": 5, "profile-step-end": 10}
+{"train_iters": 20, "profile": true, "profile_ranks": [0, 1, 2, 3, 4, 5, 6, 7], "profile_step_start": 5, "profile_step_end": 7}
 ```
 
 核心字段匹配后，仍核对数据、tokenizer、输出、模型、并行和官方入口实际识别结果。没有无副作用的配置导出时，从授权的短训练启动日志取得最终命令；不另写 YAML 合并器，也不把本框架 JSON 当作官方结果。

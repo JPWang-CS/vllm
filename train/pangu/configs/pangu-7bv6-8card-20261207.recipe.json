@@ -1,0 +1,77 @@
+{
+  "recipe": "full_7bv6",
+  "status": "declared_8card_b2_coverage",
+  "model": "7BV6",
+  "source_configs": {
+    "model": "config/llm/7BV6/model_7BV6_seq_4K.yaml",
+    "train": "config/llm/7BV6/model_7BV6_seq_4K_train.yaml",
+    "accelerate": "config/llm/7BV6/model_7BV6_seq_4K_device_B2_accelerate.yaml"
+  },
+  "architecture": {
+    "layers": 28,
+    "hidden_size": 4096,
+    "ffn_hidden_size": 16384,
+    "attention_heads": 32,
+    "query_groups": 8,
+    "kv_channels": 128,
+    "sequence_length": 4096,
+    "vocab_size": 153376,
+    "conv_kernel": 3,
+    "attn_conv_ffn": true,
+    "swa_window": 127,
+    "swa_layers": "1,3,5,7,9,11,13,15,17,19,21,23,25,27",
+    "param_sink_number": 128,
+    "param_sink_with_value": true,
+    "attn_elementwise_gate": true,
+    "attn_groupnorm": true,
+    "apply_fa_rescale": true,
+    "mtp": {"num_total_tokens": 2, "loss_weight": 0.1},
+    "engram": false,
+    "mhc": false
+  },
+  "parallel": {
+    "world_size": 8,
+    "tensor_parallel": 4,
+    "data_parallel": 2,
+    "pipeline_parallel": 1,
+    "global_batch_size": 8,
+    "micro_batch_size": 1
+    ,"mask_compress": true
+  },
+  "official_yaml_contract": {
+    "tensor_parallel": 8,
+    "micro_batch_size": 4,
+    "recompute": "disabled",
+    "device": "B2",
+    "note": "The framework's controlled coverage overrides TP to 4 and uses DP2/GBS8/MB1 for the fixed precision_align contract; --mask-compress is explicitly added because the official 4K YAML combines param-sink/FA-rescale and multi-window SWA, whose validator contract requires mask compression. No model source YAML is edited and no model feature is disabled."
+  },
+  "runtime_contract": {
+    "dtype": "bf16",
+    "recompute_granularity": null,
+    "use_distributed_optimizer": true,
+    "overlap_param_gather": true,
+    "overlap_grad_reduce": true,
+    "use_fsdp2": false,
+    "remove_arguments": ["tokenizer-not-use-fast", "train-samples", "no-mmap-bin-files"]
+  },
+  "validation": {
+    "train_steps": 20,
+    "profile_step_ids": [6, 7],
+    "official_precision_runs": 2,
+    "official_precision_steps_per_run": 20,
+    "device": "B2",
+    "hardware": "8x910B2"
+  },
+  "tokenizer_contract": {
+    "use_fast": true,
+    "vocab_size": 149600,
+    "model_padded_vocab_size": 153376,
+    "eos_token_id": 148900,
+    "reason": "Reuse the prepared-data fast tokenizer through the official remove-arguments route; the model YAML's padded vocabulary remains 153376. The 4K data is read through mmap because the task's reused bin/index pair is not accepted by the source O_DIRECT path."
+  },
+  "validation_record": {
+    "date": "2026-12-07",
+    "pipeline": "DECLARED; remote run pending",
+    "record": "runs/pangu-next-model-20261207"
+  }
+}

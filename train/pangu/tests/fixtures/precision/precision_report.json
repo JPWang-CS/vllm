@@ -1,0 +1,9 @@
+{
+  "metadata": {"steps": 20, "parallel_types_tested": ["dp"], "available_npus": 8, "base_port": 29660},
+  "requirement_2_self_align": {
+    "status": "PASS",
+    "configs_tested": [{"status": "PASS", "parallel": {"tp": 4, "dp": 2}, "step_details": [
+      {"step":1,"loss_match":true,"gradnorm_match":true},{"step":2,"loss_match":true,"gradnorm_match":true},{"step":3,"loss_match":true,"gradnorm_match":true},{"step":4,"loss_match":true,"gradnorm_match":true},{"step":5,"loss_match":true,"gradnorm_match":true},{"step":6,"loss_match":true,"gradnorm_match":true},{"step":7,"loss_match":true,"gradnorm_match":true},{"step":8,"loss_match":true,"gradnorm_match":true},{"step":9,"loss_match":true,"gradnorm_match":true},{"step":10,"loss_match":true,"gradnorm_match":true},{"step":11,"loss_match":true,"gradnorm_match":true},{"step":12,"loss_match":true,"gradnorm_match":true},{"step":13,"loss_match":true,"gradnorm_match":true},{"step":14,"loss_match":true,"gradnorm_match":true},{"step":15,"loss_match":true,"gradnorm_match":true},{"step":16,"loss_match":true,"gradnorm_match":true},{"step":17,"loss_match":true,"gradnorm_match":true},{"step":18,"loss_match":true,"gradnorm_match":true},{"step":19,"loss_match":true,"gradnorm_match":true},{"step":20,"loss_match":true,"gradnorm_match":true}
+    ]}]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "project_root": "/project/framework",
+  "task_root": "/project/framework/runs/pangu-glm-e2e-20261205",
+  "image": "w00939120/pangu-train:a2-cann9.2.0-pta2.12-master-20261205",
+  "container_name": "pangu-glm-e2e-20261205",
+  "assets_spec": "/project/framework/runs/pangu-glm-e2e-20261205/assets.json",
+  "assets_receipt": "/project/framework/runs/pangu-glm-e2e-20261205/assets.receipt.json",
+  "image_archive": "/project/framework/runs/pangu-glm-e2e-20261205/artifacts/image.tar.gz",
+  "credentials_fifo": "/project/framework/runs/pangu-glm-e2e-20261205/credentials.fifo",
+  "data_prefix": "/project/framework/data/4k/data_rank_4_step_10000",
+  "tokenizer_path": "/project/framework/data/Pangu_Vocab_LLM-4",
+  "tmux": {
+    "binary": "/project/framework/tools/tmux",
+    "socket": "/project/framework/runs/pangu-glm-e2e-20261205/pangu.sock",
+    "session": "pangu-glm-e2e-20261205"
+  },
+  "port": 29680,
+  "precision_base_port": 29690,
+  "reuse_assets": false
+}

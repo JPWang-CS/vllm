@@ -1,0 +1,46 @@
+{
+  "status": "observed_for_framework_recipe",
+  "scope_note": "This records the verified 8-card framework recipe and precision self-alignment scope; it does not substitute for the later GLM-5.3-flash reproduction.",
+  "hardware": "Ascend 910B3 x 8",
+  "software": {
+    "cann": "9.2.0",
+    "nnal": "9.2.0",
+    "torch": "2.12",
+    "torch_npu": "2.12.0.post3",
+    "transformers": "4.57.6",
+    "pyarrow": "21.0.0",
+    "numpy": "1.26.4",
+    "opencv-python-headless": "4.11.0.86"
+  },
+  "model_and_training": {
+    "layers": 4,
+    "hidden_size": 512,
+    "ffn_hidden_size": 1536,
+    "seq_length": 4096,
+    "tensor_parallel": 4,
+    "data_parallel": 2,
+    "global_batch_size": 8,
+    "micro_batch_size": 1,
+    "dtype": "bf16",
+    "fsdp2": true,
+    "engram_layer_id": 2,
+    "engram_small_table": true,
+    "use_mhc": false,
+    "engram_concat_fusion": false,
+    "engram_fusion": "PerHeadFusion"
+  },
+  "profile": {
+    "rank_selection": "external YAML train_config.profile.ranks: all",
+    "observed_profiler_steps": [
+      6,
+      7
+    ],
+    "shared_clock_verified": false,
+    "cross_rank_order_claim": false
+  },
+  "precision": {
+    "entrypoint": "tools.precision_align.precision_align",
+    "status": "official_training_self_align_verified",
+    "note": "Req2 DP2/TP4 on 8 NPU, two 20-step runs; report requirement_2_self_align.status=PASS, per-step loss/gradnorm hex coverage complete, max_relative_error=0. This is training self-alignment only, not downstream quality or feature comparison."
+  }
+}

@@ -8,7 +8,7 @@
 
 训练回调位于 PanGu/training/callback/common_plugin/perf_profiling_callback.py。静态采样只在 profile_ranks 指定的 global rank 执行，默认 [0]。全卡采集显式填写全部目标 global rank，记录 host、global rank、local rank、设备编号及其映射。文件按 step/worker/rank 输出。
 
-schedule 为 skip_first=start、wait=0、warmup=1、active=end-start、repeat=1。从 iteration 0 开始、以已完成 step 的一基编号记录，正式采样覆盖 start+2 至 end+1。总步数至少 end+1；恢复 checkpoint 时必须另记录起始 iteration 并核对偏移，当前脚本只接受从 0 开始的清单。on_step_end 在 optimizer 阶段之后调用 prof.step。
+schedule 的实际采样窗口由 profiler metadata 和 trace 中的 `ProfilerStep#N` 决定。对当前静态配置，`skip_first=5、wait=0、warmup=1、active=2` 对应真实 StepId 6、7；不能用固定 `start+2..end+1` 代替证据。verify 同时读取训练日志的 1..20 iteration、exit 文件、metadata、真实 ProfilerStep 和 operator CSV。on_step_end 在 optimizer 阶段之后调用 prof.step。
 
 首版使用静态无 stack。stack 路径额外延迟 active+5，且只在 DP 组 rank0 开启，与 global rank0 不同。CPU、record_shapes、memory、level、export_type 都核对有效配置；先完成 NPU kernel 采集，再按需要加 CPU 和 shapes。异步导出要等待完成后再验收。
 
@@ -21,15 +21,18 @@ schedule 为 skip_first=start、wait=0、warmup=1、active=end-start、repeat=1�
   "training_exit_code": 0,
   "completed_steps": 20,
   "training_log": "training.log",
+  "training_exit": "train.exit",
+  "metadata": {"schedule": {"skip_first": 5, "wait": 0, "warmup": 1, "active": 2, "repeat": 1}},
   "ranks": [{
     "host": "worker-a", "global_rank": 0, "local_rank": 0, "device": "0",
-    "profile_steps": [7, 8, 9, 10, 11],
-    "trace": "rank0/trace_view.json", "operator_csv": "rank0/kernel_details.csv"
+    "profile_steps": [6, 7],
+    "trace": "rank0/trace_view.json", "operator_csv": "rank0/kernel_details.csv",
+    "metadata": "rank0/profiler_info_0.json"
   }]
 }
 ```
 
-示例窗口 start=5、end=10，实际目标 rank 按配置补全。verify 拒绝缺 rank、重复 rank、步数不足、越界路径、空算子 CSV 和 CPU-only trace。设备分类使用 kernel/npu_kernel/aicore/aivector；其他导出分类须先核实官方格式再扩展解析，不把任意 X 事件当计算。大 trace 会占内存，当前脚本一次加载单 rank JSON；GB 级原件使用官方导出的计算 CSV及独立流式审核，不强行重复加载。
+示例窗口以真实 metadata 为准，实际目标 rank 按配置补全。verify 拒绝缺 rank、重复 rank、训练日志缺步、exit 非 0、metadata 缺 rank_id、设备与 CSV Device_id 不一致、越界路径、空算子 CSV 和 CPU-only trace。设备分类使用真实 core/Task Type；`HcclLaunchAicpuKernel` 是启动编排，不归逻辑通信，不把任意 X 事件当计算。大 trace 会占内存，当前脚本一次加载单 rank JSON；GB 级原件使用官方导出的计算 CSV及独立流式审核，不强行重复加载。
 
 ## 分析和对照
 
