@@ -152,6 +152,10 @@ class CollectResultsTests(unittest.TestCase):
         (self.root / 'logs/smoke20/001.process.exit').write_text('1\n')
         self.assertEqual(self.collect()['status'], 'INCOMPLETE')
 
+    def test_missing_process_exit_sidecar_is_allowed(self):
+        (self.root / 'logs/smoke20/001.process.exit').unlink()
+        self.assertEqual(self.collect()['status'], 'COMPLETE')
+
     def test_command_returns_nonzero_for_incomplete_delivery(self):
         (self.root / self.records[0]['trace']).unlink()
         args = ['collect_results.py', '--run-root', str(self.root), '--output-dir', str(self.root / 'delivery')]
