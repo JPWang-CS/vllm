@@ -98,7 +98,7 @@ def recipe(c):
  if r not in RECIPES: raise ValueError('unknown recipe: '+r)
  return RECIPES[r]
 def fixed_config(c,mode):
- r=recipe(c); args=['--model',r['model'],'--device',r['device'],'--sequence-lens',r['sequence_lens'],'--port',str(c['port']),'--data-cache-url','/task/data-cache','--turbo-save-path','/task/checkpoints','--no-compile-mindspeed','--is-dataset-from-mr','--simple-blend','inter','--num-workers','2','--no-create-attention-mask-in-dataloader','--num-layers',r['num_layers'],'--hidden-size',r['hidden_size'],'--ffn-hidden-size',r['ffn_hidden_size'],'--num-attention-heads',r['num_attention_heads'],'--kv-channels',r['kv_channels'],'--tensor-model-parallel-size',r['tensor_model_parallel_size'],'--global-batch-size',r['global_batch_size'],'--save-interval','20']
+ r=recipe(c); args=['--model',r['model'],'--device',r['device'],'--sequence-lens',r['sequence_lens'],'--port',str(c['port']),'--data-cache-url','/task/data-cache','--turbo-save-path','/task/'+mode+'/checkpoints','--no-compile-mindspeed','--is-dataset-from-mr','--simple-blend','inter','--num-workers','2','--no-create-attention-mask-in-dataloader','--num-layers',r['num_layers'],'--hidden-size',r['hidden_size'],'--ffn-hidden-size',r['ffn_hidden_size'],'--num-attention-heads',r['num_attention_heads'],'--kv-channels',r['kv_channels'],'--tensor-model-parallel-size',r['tensor_model_parallel_size'],'--global-batch-size',r['global_batch_size'],'--save-interval','20']
  if r['num_query_groups'] is not None: args += ['--num-query-groups',r['num_query_groups']]
  if r.get('micro_batch_size') is not None: args += ['--micro-batch-size',r['micro_batch_size']]
  if r.get('mask_compress'): args += ['--mask-compress']
@@ -192,7 +192,7 @@ def precision_result(root, recipe_name='reduced_3b'):
  if req.get('status')!='PASS' or report.get('metadata',{}).get('steps')!=20 or len(configs)!=1 or configs[0].get('status')!='PASS':raise ValueError('official precision is not PASS for 20 steps')
  parallel=configs[0].get('parallel',{})
  r=RECIPES.get(recipe_name)
- if r is None or parallel.get('tp')!=r['precision_tp'] or parallel.get('dp')!=r['precision_dp'] or report.get('metadata',{}).get('available_npus')!=8:raise ValueError('official precision recipe/world-size contract mismatch')
+ if r is None or parallel.get('tp')!=r['precision_tp'] or parallel.get('cp',1)!=r.get('precision_cp',1) or parallel.get('dp')!=r['precision_dp'] or report.get('metadata',{}).get('available_npus')!=8:raise ValueError('official precision recipe/world-size contract mismatch')
  details=configs[0].get('step_details',[])
  if len(details)!=20 or {x.get('step') for x in details}!=set(range(1,21)) or not all(x.get('loss_match') and x.get('gradnorm_match') for x in details):raise ValueError('official precision comparison incomplete')
  logroot=reports[0].parent/'logs' if (reports[0].parent/'logs').is_dir() else reports[0].parent
@@ -283,7 +283,7 @@ class Flow:
   s=self.command(['npu-smi','info'],capture=True)
   require_healthy_devices(s,self.c.get('hardware_model','910B3'),idle=True)
  def training_check(self,mode,log):
-  rows=train_records(log);v=effective_args(log,self.c.get('recipe','reduced_3b'));folder=self.task/mode;folder.mkdir(exist_ok=True);write(folder/'effective-args.json',v);self.internal('check-'+mode);med=statistics.median(x['elapsed_ms'] for x in rows[1:]);return {'status':'PASS','steps':20,'log':str(log),'records':rows,'median_steps_2_20_ms':med,'tokens_per_step':32768,'tokens_per_second':32768/(med/1000),'performance_scope':'no-profile baseline' if mode=='smoke' else 'profile collection, not baseline'}
+  rows=train_records(log);v=effective_args(log,self.c.get('recipe','reduced_3b'));folder=self.task/mode;folder.mkdir(exist_ok=True);write(folder/'effective-args.json',v);self.internal('check-'+mode);med=statistics.median(x['elapsed_ms'] for x in rows[1:]);tokens=int(v['global-batch-size'])*int(v['seq-length']);return {'status':'PASS','steps':20,'log':str(log),'records':rows,'median_steps_2_20_ms':med,'tokens_per_step':tokens,'tokens_per_second':tokens/(med/1000),'performance_scope':'no-profile baseline' if mode=='smoke' else 'profile collection, not baseline'}
  def manifest(self,log):
   ranks=[];seen=set()
   for meta in (self.task/'profile').rglob('profiler_info_*.json'):
