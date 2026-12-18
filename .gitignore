@@ -11,6 +11,9 @@ tmp/
 .venv/
 *.local.yaml
 *.local.json
+/projects/
+/subprojects/
+/set_env.sh
 runs/
 assets/weights/
 assets/*-download.json

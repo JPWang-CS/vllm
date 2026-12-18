@@ -4,7 +4,7 @@
 
 ## 1. 镜像与任务目录
 
-先登记实际镜像、manifest 和 OBS 文件，不把凭据写进仓库、脚本或日志。当前已核对的镜像为 `registry.example.invalid/pangu-train:a2-cann9.2.0-pta2.12-master-20261205`；OBS 目录中的 `image.tar.gz`、`manifest.json`、`README.md` 只作为本次资产来源，下载通过本单元 obs_assets.py 调用华为 OBS SDK，认证由受控入口注入任务私有 FIFO。
+先登记实际镜像、manifest 和 OBS 文件，不把凭据写进仓库、脚本或日志。示例镜像为 `registry.example.invalid/pangu-train:a2-cann9.2.0-pta2.12-master-20261205`，实际项目应在私有配置中替换镜像地址；OBS 目录中的 `image.tar.gz`、`manifest.json`、`README.md` 只作为资产来源，下载通过本单元 obs_assets.py 调用华为 OBS SDK，认证由受控入口注入任务私有 FIFO。
 
 ```bash
 mkdir -p "$TASK_DIR"/{logs,artifacts,tmp}
