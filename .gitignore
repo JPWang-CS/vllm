@@ -40,3 +40,7 @@ models/*/experiments/*/config.json
 models/*/experiments/*/changes.json
 models/*/experiments/*/dataset.jsonl
 models/*/experiments/*/process.json
+
+# Local training traces and machine-specific experiment records
+/models/pangu-v3/experiments/
+/shared-logs/
