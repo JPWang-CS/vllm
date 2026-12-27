@@ -6,7 +6,7 @@
 
 ## 运行五组对照
 
-从 Fullnet Lab 根目录运行。需要 Python 3.10 或更新版本、PyYAML、PyTorch 和两个配套仓库的源码。下面按三个目录平放举例。若目录不同，改动两个路径参数即可。脚本只读外部源码和权重。
+从 Fullnet Lab 根目录运行。需要 Python 3.10 或更新版本、PyYAML、PyTorch 和两个配套仓库的源码。[LearningLab](https://github.com/JPWang-CS/LearningLab) 提供模型与权重，[xpu-kernels](https://github.com/JPWang-CS/xpu-kernels) 提供 RMSNorm 参考函数。下面按三个目录平放举例。若目录不同，改动两个路径参数即可。脚本只读外部源码和权重。
 
 ```bash
 export PYTHONPATH="$PWD/src"
@@ -54,3 +54,16 @@ python models/mini-copy/adapters/run_study.py --learning-root ../LearningLab --x
 | `report.md` | 启动、评测、验收状态和预检结果 |
 
 配置选择 `quality-only`，没有预设业务评分阈值。框架保留 `quality_status=not_specified` 和 `business_acceptance=INCOMPLETE`。这个 CPU 教学模型用于检查生成过程和替换覆盖率。要评价 GPU 或 NPU 的端到端性能，需另行运行设备模型。
+
+## 独立重放服务的回答
+
+在 Fullnet Lab 根目录指定一个新前缀。第二条命令只读已有预测，用讲义中的双精度解码器从相同输入重新生成，不启动服务。
+
+```sh
+python models/mini-copy/adapters/run_study.py --learning-root ../LearningLab --xpu-root ../xpu-kernels --prefix copy-check
+python ../LearningLab/tests/replay_fullnet.py --fullnet-root . --prefix copy-check
+```
+
+若已经运行过五组对照，可以直接执行第二条命令，把前缀换成五个运行名共有的部分。例如目录名为 `copy-check-g8`，前缀就是 `copy-check`。
+
+本次五组的 `same_answers` 均为 64，合计 320 条回答的 1,920 个生成字母全部一致。W4G8 的 `correct_answers` 是 63/64，因为双精度程序也把 EDG 续成了 EAGEAG。前一项比较两个实现，后一项比较答案与标签。
