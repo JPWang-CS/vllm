@@ -80,6 +80,7 @@ class Driver:
         expected=self.settings.get('expected_samples')
         if type(expected) is not int or expected<=0:raise ValueError('expected_samples must be a positive integer')
         self.prefix=self.case.spec['case_id'][:24]
+        self._last_intent_ns = -1
         self.prepared={};self.first={};self.last={};self.observed={};self.frozen_inputs=None
         self.cleanup_queries={}
         self.status_requests={}
@@ -288,7 +289,9 @@ class Driver:
 
     def intent(self,role,choice):
         # Persisted by the public queue before any request is written.
-        identity=self.prefix+"-"+role+"-"+str(time.time_ns())
+        # Two intents in one scheduler tick must not share a request file.
+        self._last_intent_ns = max(time.time_ns(), self._last_intent_ns + 1)
+        identity=self.prefix+"-"+role+"-"+str(self._last_intent_ns)
         payload={**self.settings.get("role_payload",{}),"mode":role,"role":role,"host":choice["host"],
             "peer_host":self.hosts["consumer" if role=="producer" else "producer"],
             "producer_host":self.hosts["producer"],"consumer_host":self.hosts["consumer"],

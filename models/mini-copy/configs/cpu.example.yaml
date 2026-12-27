@@ -1,0 +1,33 @@
+schema_version: 1
+model: mini-copy
+platform: cpu-test
+identity:
+  task: "copy80, greedy six-letter generation"
+  runtime: pytorch-cpu
+  weights: "${LEARNINGLAB_ROOT}/courses/quantization/copy80.hex"
+  scheme: fp16
+changes: []
+env:
+  MINI_COPY_SCHEME: fp16
+  MINI_COPY_XPU: ""
+  MINI_COPY_SOURCE: "${LEARNINGLAB_ROOT}"
+  OMP_NUM_THREADS: "1"
+service:
+  argv: ["${FULLNET_PYTHON}", "-B", "${PROJECT}/models/mini-copy/adapters/serve.py", "--port", "18339"]
+  base_url: http://127.0.0.1:18339/v1
+  served_model: mini-copy
+  ready_timeout: 60
+  request_timeout: 15
+  shutdown_timeout: 5
+  smoke: {enabled: true, prompt: "ABC", max_tokens: 6, timeout: 15}
+acceptance:
+  mode: quality-only
+  expected_samples: 64
+evaluation:
+  dataset: "${PROJECT}/models/mini-copy/configs/test-prompts.jsonl"
+  scope: 64 held-out prompts, six greedy predictions per prompt, exact string match
+  metric: exact_match
+  context_limit: 9
+  temperature: 0
+  top_p: 1
+  minimum_score: null

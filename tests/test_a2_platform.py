@@ -154,7 +154,8 @@ def test_guard_uses_deidentified_a2_a3_a5_receipt_shapes():
 def test_7b_runner_cli_exposes_a2_without_running_device(script):
     root = Path(__file__).parents[1]
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(root / "src")
+    env["PYTHONPATH"] = os.pathsep.join((str(root / "src"), env.get("PYTHONPATH", "")))
     result = subprocess.run([sys.executable, script, "--help"], cwd=root,
-                            env=env, capture_output=True, text=True, check=True)
+                            env=env, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", check=True)
     assert "a2" in result.stdout

@@ -10,8 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "scripts/ops/local_glm_task.py"
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("local_glm_task_test", SOURCE)
+def _load(project=None):
+    # The real entry point derives its project root from __file__. Give each
+    # CLI test a complete miniature project, including the required runs tree.
+    source = SOURCE
+    if project is not None:
+        source = project / "scripts" / "ops" / SOURCE.name
+        source.parent.mkdir(parents=True)
+        source.write_bytes(SOURCE.read_bytes())
+        (project / "runs").mkdir()
+    spec = importlib.util.spec_from_file_location("local_glm_task_test", source)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -26,9 +34,9 @@ def _paths(tmp_path):
 
 
 def test_start_and_check_require_explicit_model_and_provider(tmp_path, monkeypatch):
-    module = _load()
+    module = _load(tmp_path)
     prompt, guard = _paths(tmp_path)
-    run = tmp_path / "run"
+    run = tmp_path / "runs" / "run"
 
     for extra in ([], ["--model", "glm-test"], ["--provider", "test-provider"]):
         monkeypatch.setattr(
@@ -54,8 +62,8 @@ def test_start_and_check_require_explicit_model_and_provider(tmp_path, monkeypat
 
 
 def test_status_and_run_reuse_launch_without_model_provider(tmp_path, monkeypatch, capsys):
-    module = _load()
-    run = tmp_path / "run"
+    module = _load(tmp_path)
+    run = tmp_path / "runs" / "run"
     run.mkdir()
     (run / "LAUNCH.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(sys, "argv", ["local_glm_task.py", "status", "--run", str(run)])
@@ -71,6 +79,15 @@ def test_status_and_run_reuse_launch_without_model_provider(tmp_path, monkeypatc
     monkeypatch.setattr(sys, "argv", ["local_glm_task.py", "_run", "--run", str(run)])
     assert module.main() == 7
     assert called["run"] == run.resolve()
+
+
+def test_cli_rejects_a_run_outside_the_project_runs_directory(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    module = _load(project)
+    for location in (tmp_path / "temp", project / "wrong-subdir"):
+        monkeypatch.setattr(sys, "argv", ["local_glm_task.py", "status", "--run", str(location)])
+        with pytest.raises(ValueError, match="outside project|run must be in project runs"):
+            module.main()
 
 
 class _FakeStdin:

@@ -24,6 +24,7 @@ assets/ruler-*/
 models/pangu-7b/experiments/local-workflow-*/
 models/pangu-7b/experiments/framework-*/
 models/workflow-fixture/experiments/
+models/mini-copy/experiments/
 # Maintainer bridge reads the locally registered server/credential tooling.
 scripts/ops/submit_registered_glm.py
 models/*/experiments/*/logs/

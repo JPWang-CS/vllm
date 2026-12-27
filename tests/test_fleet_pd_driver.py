@@ -231,9 +231,11 @@ def write_owned_request(driver,role='consumer',other_case=False):
  return i
 
 
-def test_recovery_finds_requests_missing_from_case_state(driver):
+def test_recovery_finds_requests_missing_from_case_state(driver, monkeypatch):
+ monkeypatch.setattr(M.time, 'time_ns', lambda: 1798387439887905700)
  stale=write_owned_request(driver)
  foreign=write_owned_request(driver,other_case=True)
+ assert stale['request_id'] != foreign['request_id']
  owned=driver.owned_requests()
  assert set(owned)=={stale['request_id']}
  assert foreign['request_id'] not in owned

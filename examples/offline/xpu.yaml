@@ -1,0 +1,18 @@
+schema_version: 1
+model: workflow-fixture
+platform: cpu-test
+identity: {purpose: CPU operator preflight followed by an HTTP fixture, inference: false}
+changes: [xpu-grouped-reference]
+service:
+  argv: ["${FULLNET_PYTHON}", "-B", "${PROJECT}/examples/offline/server.py", "--port", "18337"]
+  base_url: http://127.0.0.1:18337/v1
+  served_model: fixture
+  ready_timeout: 10
+  request_timeout: 5
+  shutdown_timeout: 2
+evaluation:
+  dataset: ${PROJECT}/examples/offline/dataset.jsonl
+  scope: Local HTTP fixture; no model inference
+  metric: exact_match
+  context_limit: 32
+  minimum_score: 100

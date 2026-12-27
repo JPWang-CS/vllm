@@ -1,0 +1,18 @@
+schema_version: 1
+platforms: [cpu-test]
+requires: []
+conflicts: []
+scope: CPU reference replacement at five RMSNorm calls on each decoder forward
+env:
+  MINI_COPY_XPU: "${XPU_KERNELS_ROOT}"
+verify_argv:
+  - "${FULLNET_PYTHON}"
+  - "-B"
+  - "${PROJECT}/models/mini-copy/adapters/check_norm.py"
+verification:
+  evidence: "${RUN}/logs/rmsnorm-check.json"
+  require_hit: true
+  require_parity: true
+  max_fallbacks: 0
+  max_abs: 0.000002
+  max_rel: 0.0001

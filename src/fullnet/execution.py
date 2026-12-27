@@ -19,6 +19,7 @@ from .acceptance import (AcceptanceBlocked, freeze_contract, initialize,
                           record as acceptance_record, run_preflight,
                           summarize, verify_cleanup)
 from .config import SUPPORTED_NPU_PLATFORMS, runtime
+from .change_evidence import validate as validate_change_evidence
 from .readiness import StartupLogGuard
 from .evaluation import evaluate, headers, smoke_request, validate_samples
 from .store import RunLock, append_json, experiment, inside, read_json, rows, state, utc, write_json
@@ -249,11 +250,55 @@ def run_experiment(root, model, run_id, *, after_evaluation=None, keep_ready=Fal
                 reuse_pre_model_preflight(run, pre_model_handoff)
             for change in c["resolved_changes"]:
                 argv = change["spec"]["verify_argv"]
+                verification = change["spec"].get("verification")
+                evidence_path = None
+                if verification is not None:
+                    evidence_path = Path(verification["evidence"])
+                    if not evidence_path.resolve().is_relative_to(run.resolve()):
+                        append_json(run / "change-evidence.jsonl", {
+                            "change": change["name"], "status": "invalid_evidence",
+                            "reason": "evidence_path_outside_run"})
+                        raise RuntimeError("change verification evidence must be inside this run")
+                    if evidence_path.exists() or evidence_path.is_symlink():
+                        append_json(run / "change-evidence.jsonl", {
+                            "change": change["name"], "status": "invalid_evidence",
+                            "reason": "stale_evidence_before_command"})
+                        raise RuntimeError("stale change verification evidence exists before command")
                 append_json(run / "commands.jsonl", {"phase": "change_verify", "argv": argv, "at": utc()})
-                with (run / "logs" / (change["name"] + "-verify.log")).open("w", encoding="utf-8") as output:
-                    verified = subprocess.run(argv, cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=120)
+                try:
+                    with (run / "logs" / (change["name"] + "-verify.log")).open("w", encoding="utf-8") as output:
+                        verified = subprocess.run(argv, cwd=root, env=env, stdout=output,
+                                                 stderr=subprocess.STDOUT, timeout=120)
+                except subprocess.TimeoutExpired as exc:
+                    if verification is not None:
+                        append_json(run / "change-evidence.jsonl", {
+                            "change": change["name"], "status": "command_timeout",
+                            "reason": "verification_command_timeout"})
+                        raise RuntimeError("change verification timed out: "+change["name"]) from exc
+                    raise
+                except OSError as exc:
+                    if verification is not None:
+                        append_json(run / "change-evidence.jsonl", {
+                            "change": change["name"], "status": "command_failed",
+                            "reason": type(exc).__name__})
+                    raise
                 if verified.returncode:
+                    if verification is not None:
+                        append_json(run / "change-evidence.jsonl", {
+                            "change": change["name"], "status": "command_failed",
+                            "reason": f"verification_exit_{verified.returncode}"})
                     raise RuntimeError("change verification failed: " + change["name"])
+                if verification is not None:
+                    verdict = validate_change_evidence(
+                        evidence_path, change["name"], run=run.resolve(),
+                        **{k: v for k, v in verification.items() if k != "evidence"},
+                    )
+                    append_json(run / "change-evidence.jsonl", verdict)
+                    if verdict["status"] != "passed":
+                        raise RuntimeError(
+                            f"change verification evidence rejected: {change['name']} "
+                            f"{verdict['status']} ({verdict.get('reason')})"
+                        )
             argv = c["service"]["argv"]
             append_json(run / "commands.jsonl", {"phase": "service", "argv": argv, "at": utc()})
             preexec = service_identity(c)

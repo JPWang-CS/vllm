@@ -1,12 +1,14 @@
 # Fullnet Lab
 
-**通过 AI 完成模型部署、精度验证、性能分析与算子替换。**
+Fullnet Lab 用于复现一次模型运行、核对算子替换是否生效，以及定位精度和性能变化。每次运行分别保存输入配置、命令、检查结果与报告。原生版本与候选版本使用独立的运行目录。
 
-Fullnet Lab 将整网实验组织为可执行的工作流程。你提供模型、设备和任务目标，具备终端与文件操作能力的 AI 按项目 Skill 检查环境、运行任务、处理错误并整理结果。模型配置、代码变更和实验结果分别保存，便于复现与对比。
+在 CPU 上可以先运行[两层解码器](models/mini-copy/README.md)。同一批 64 条提示，FP16 和四位权重各答对 63 条，答错的却是不同的题。实验会记录每一步的前两名、分差、缓存长度和算子调用次数。
 
-[开始使用](#让-ai-开始工作) · [工作流](#工作流) · [项目 Skills](#项目-skills) · [文档与安装](#文档与安装)
+排查单个算子的误差时，可以从[分组乘法与逐张量对照](docs/tensor-parity.md)开始。八行输入得到 2,048 个输出值和 64 个尺度字节。改动一个尺度，就能检查程序是否找到了受影响的行和通道组。接入其他模型时，按[外部算子接入](docs/operator-replacement.md)记录实际调用与回退。
 
-## 让 AI 开始工作
+[开始使用](#开始使用) · [工作流](#工作流) · [项目 Skills](#项目-skills) · [文档与安装](#文档与安装) · [修改记录](CHANGELOG.md)
+
+## 开始使用
 
 ### 1. 获取项目
 
@@ -15,51 +17,36 @@ git clone https://github.com/JPWang-CS/vllm.git fullnet-lab
 cd fullnet-lab
 ```
 
-使用能读取仓库文件、执行终端命令并连接目标环境的 AI 编程助手，打开这个目录。项目的 [AGENTS.md](AGENTS.md) 提供工作入口，`.agents/skills/` 定义各项任务的执行方法。
+[安装说明](docs/from-zero.md)介绍框架环境、模型权重和数据准备。使用编程助手时，先让它读取 [AGENTS.md](AGENTS.md)，再按任务选择 [.agents/skills](.agents/skills/) 中的说明。
 
-### 2. 告诉 AI 你的目标
+### 2. 选一个可复现的任务
 
-复制下面的任务说明，填入实际信息：
+| 已有条件 | 第一次运行 | 查看结果 |
+|---|---|---|
+| 只有 Python 环境 | 用[内置服务](#文档与安装)处理两条固定请求 | 检查队列、服务和评分流程，确认程序正常退出 |
+| 有 xpu-kernels 源码与 CPU 版 PyTorch | [比较两种分组乘法](docs/tensor-parity.md) | 逐项核对输出和尺度，确认候选调用次数 |
+| 另有 LearningLab 的训练快照 | [运行 MiniCopy 的五组逐词生成](models/mini-copy/README.md) | 检查算子替换和权重量化各自改变了哪些预测 |
+| 有模型权重与可用设备 | [准备模型](docs/from-zero.md)，执行一次短生成，再按固定数据集评测 | 核对实际加载的权重、输出和评分 |
+| 已有原生模型的实验结果 | [接入候选算子](docs/operator-replacement.md)，用相同输入做独立实验 | 查看调用记录、首个超差位置和整网时间线 |
 
-```text
-请阅读 AGENTS.md，使用项目 Skill 完成模型部署与验证。
+### 3. 指定一次真实模型实验的范围
 
-模型：模型名称、发布版本或已有权重目录
-硬件：设备型号、可使用的设备，以及 A2/A3/A5 平台
-工作范围：目标连接、个人容器和项目目录
-运行环境：已有模型 Python 环境与 CANN 入口；也可由你核对后准备项目私有环境
-评测目标：使用指定数据集；已有评测协议时沿用其输入、生成参数和评分规则
-
-请先检查环境与权重，启动服务并完成一个真实生成请求。
-随后验证精度、采集性能与设备流水，保存原始结果和可复现命令。
-根据首个错误自行定位并修复项目内的问题，继续执行后续步骤。
-在指定容器和项目目录中工作，复用现有环境，并保留每次尝试的记录。
-```
-
-AI 会根据实际模型和运行时准备配置。仓库提供 Ascend A2/A3/A5 配置入口；部署参数、模型适配和 profiler 由所选环境决定。A2、A3、A5 的基础功能都要在目标平台上重新完成健康、映射、启动、短请求和固定评测；平台之间不直接复用设备或性能结果。模型安装、权重获取和数据准备见 [从零准备环境与模型](docs/from-zero.md)。
-
-### 3. 查看结果并继续任务
-
-每次实验都保存配置、固定输入、日志、输出与报告。你可以继续要求 AI：
+记录模型名称与版本、权重目录、目标主机和容器、可用设备、模型环境、输入数据与评分规则。下例可以作为给编程助手的任务说明。
 
 ```text
-读取这次实验的结果，解释主要性能瓶颈，并给出下一项可验证的改动。
+在指定容器的项目目录中运行已有模型，复用本项目的 Python 与 CANN 环境。
+核对权重与可用设备后，先用一条短请求检查生成结果，再按已有数据集评测。
+保留原生版本和候选版本各自的配置、输入与日志，使用相同生成参数和评分规则。
+若输出不一致，先定位第一次出现差异的位置。精度符合要求后，再比较吞吐、延迟和设备时间线。
 ```
 
-或接入自己的算子包：
-
-```text
-在项目私有环境中接入这个算子包，找到模型中的实际调用位置。
-保留原生基线，用相同输入验证替换后的数值与性能，解释对整网的影响。
-```
+A2、A3、A5 分别核对运行时映射、设备健康、服务启动、短请求和固定评测。换平台或设备时建立新实验。每次运行的配置、固定输入、日志、输出与报告都在 `models/<model>/experiments/<run-id>/` 下。
 
 ## 工作流
 
 ![Fullnet Lab 部署与验证工作流](docs/assets/fullnet-workflow.png)
 
-AI 先读取项目规则、模型说明和对应 Skill，再核对原始配置、运行时加载路径、权重、设备健康与空闲状态。随后固定输入和生成协议，独立完成真实短生成、固定评测、服务性能和设备 profile；每个阶段保留原始日志、退出码和失败原因。修改或算子替换必须创建独立实验，并与原生基线使用相同条件对照。
-
-新实验在计划中固定执行阶段，运行时按计划依次完成：
+执行计划固定每个实验需要完成的阶段。以下命令依次创建计划、运行、查看状态和检查验收条件。将尖括号内的参数换为本次配置中的值。
 
 ```bash
 fullnet plan --config <config> --run <run>
@@ -72,7 +59,7 @@ fullnet verify --model <model> --run <run>
 
 先验证功能时使用 `fullnet plan --config <config> --run <run> --quality-only`，将性能与 profile 明确记为延后。阶段顺序、结果含义和恢复条件见[实验阶段与验收](docs/acceptance-contract.md)。
 
-真实设备运行时，配置中的 `devices` 是进程使用的 runtime/logical device selector，不等同于 `npu-smi` 的物理 board ID。A2/A3/A5 运行前都要取得当前 host 上的物理到 runtime/ACL 映射，再重新确认目标设备健康、空闲且没有本任务外的进程；这次 fresh gate 通过后才可启动模型。换卡或换平台必须建立新的实验。
+配置中的 `devices` 指进程能看到的逻辑设备。启动前，先在目标主机上把 `npu-smi` 的物理板卡编号映射到运行时的 ACL 设备编号，再确认这些设备健康、空闲且没有其他任务占用。
 
 ## 可以完成哪些工作
 
@@ -112,16 +99,18 @@ fullnet doctor
 
 框架环境负责配置、任务管理与结果分析；模型计算使用运行配置中指定的推理环境。安装脚本支持缺少系统 pip 的 Python，离线安装与已有模型环境的使用方法见 [安装说明](docs/from-zero.md)。
 
-AI 生成本机配置后，也可以用命令行复现部署与评测过程。先用仓库内的 HTTP fixture 检查框架流程：
+以下示例在本机 18329 端口启动固定响应的 HTTP 服务，检查启动、请求、评分与清理。请在仓库根目录和已激活的框架环境中运行。
 
 ```bash
+export FULLNET_PYTHON="$(command -v python)"
+run="workflow-$(date +%Y%m%d-%H%M%S)-$$"
 fullnet check --config examples/offline/config.yaml
-fullnet plan --config examples/offline/config.yaml --run workflow-001
-fullnet run --model workflow-fixture --run workflow-001
-fullnet report --model workflow-fixture --run workflow-001
+fullnet plan --config examples/offline/config.yaml --run "$run" --quality-only
+fullnet run --model workflow-fixture --run "$run"
+fullnet report --model workflow-fixture --run "$run"
 ```
 
-每次任务的配置、输入、日志、输出和报告都保存在项目目录。结果查看与后续分析可以继续交给 AI；后台任务提交与恢复见 [长任务与 AI 执行](docs/background-jobs.md)。
+需要保留后台任务或恢复此前的运行时，见[长任务与 AI 执行](docs/background-jobs.md)。
 
 `fullnet run` 的退出码 0 表示框架任务和评测协议完成。评分阈值为 `null` 时保留 `quality_status=not_specified`。外部 CI 使用 `fullnet verify` 检查完整验收，只有必做阶段齐全且满足质量等要求时才返回 0。
 
@@ -131,6 +120,7 @@ fullnet report --model workflow-fixture --run workflow-001
 |---|---|
 | 安装框架、准备模型与数据 | [从零准备环境与模型](docs/from-zero.md) |
 | 设置输入、评分与数值比较 | [运行与评测](docs/evaluation.md) |
+| 比较模型中间结果、定位首个差异 | [逐张量对照](docs/tensor-parity.md) |
 | 保存长任务并在断线后恢复 | [长任务与 AI 执行](docs/background-jobs.md) |
 | 接入 wheel、OPP 包或动态库 | [外部算子接入](docs/operator-replacement.md) |
 | 组织性能采样与设备分析 | [性能分析](docs/profiling.md) |

@@ -1,0 +1,6 @@
+schema_version: 1
+name: mini-copy
+family: decoder-only
+platforms: [cpu-test]
+purpose: 逐词运行两层解码器，比较算子替换与四位权重对同一组提示的影响
+source: LearningLab/courses/quantization/copy80.hex

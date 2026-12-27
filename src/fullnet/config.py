@@ -91,8 +91,12 @@ def resolve(path, root):
             raise ValueError(f"conflicting changes: {change}")
         if not set(spec.get("requires", [])).issubset(enabled):
             raise ValueError(f"unsatisfied change dependency: {change}")
-        if not spec.get("verify_argv"):
+        argv = spec.get("verify_argv")
+        if not isinstance(argv,list) or not argv or not all(isinstance(v,str) and v.strip() for v in argv):
             raise ValueError(f"change {change} needs verify_argv to prove activation")
+        if "verification" in spec:
+            from .change_evidence import validate_contract
+            validate_contract(spec["verification"],change)
         changes.append({"name": change, "spec": spec})
     c["resolved_changes"] = changes
     return c
@@ -123,6 +127,13 @@ def runtime(c, root, run):
                 raise ValueError("change env cannot contain credentials")
             c["env"][key] = expand(value, root, run)
         spec["verify_argv"] = [expand(v, root, run) for v in spec["verify_argv"]]
+        verification = spec.get("verification")
+        if verification is not None:
+            from .change_evidence import validate_contract
+            validate_contract(verification,change["name"])
+            path = Path(verification["evidence"])
+            if not path.is_absolute() or not path.resolve().is_relative_to(run.resolve()):
+                raise ValueError("change verification evidence must be inside this run")
     evaluation = c["evaluation"]
     evaluation["dataset"] = expand(evaluation["dataset"], root, run)
     if evaluation.get("official_metrics"):

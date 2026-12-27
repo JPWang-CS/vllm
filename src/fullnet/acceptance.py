@@ -514,9 +514,12 @@ print(json.dumps(result, ensure_ascii=False))
     if "--model" not in context_argv:
         context_argv.extend(["--model", str(model)])
     probe_argv = [python, "-B", str(probe), *context_argv]
-    completed = subprocess.run(probe_argv, cwd=root,
-                               env=_adapter_environment(env, run, nonce, contract.get("devices", [])), capture_output=True,
-                               text=True, timeout=float(spec.get("timeout", 300)), check=False)
+    # Use one encoding for both sides of the pipe even if the model Python and
+    # controller use different Windows code pages. Paths may contain non-ASCII.
+    child = _adapter_environment(env, run, nonce, contract.get("devices", []))
+    child["PYTHONIOENCODING"] = "utf-8"
+    completed = subprocess.run(probe_argv, cwd=root, env=child, capture_output=True,
+                               text=True, encoding="utf-8", timeout=float(spec.get("timeout", 300)), check=False)
     return probe_argv, completed
 
 

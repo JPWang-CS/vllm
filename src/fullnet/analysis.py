@@ -134,25 +134,31 @@ def comparison(left, right):
 
 
 def numeric_parity(reference, candidate, atol, rtol):
-    """Compare exported stages; no PyTorch dependency in the orchestration layer."""
-    import math
-    if atol < 0 or rtol < 0:
-        raise ValueError("tolerances must be nonnegative")
-    a, b = read_json(reference), read_json(candidate)
-    if not a or a.keys() != b.keys():
-        raise ValueError("numerical stages differ")
-    results = []
-    for stage in a:
-        x, y = a[stage], b[stage]
-        if x.get("shape") != y.get("shape") or len(x["values"]) != len(y["values"]):
-            raise ValueError(f"shape differs: {stage}")
-        if math.prod(x["shape"]) != len(x["values"]) or not x["values"]:
-            raise ValueError(f"invalid exported tensor: {stage}")
-        checks = [math.isfinite(u) and math.isfinite(v) and abs(v-u) <= atol + rtol*abs(u)
-                  for u, v in zip(x["values"], y["values"])]
-        results.append({"stage": stage, "passed": all(checks), "elements": len(checks),
-                        "mismatches": sum(not check for check in checks)})
-    return {"passed": all(v["passed"] for v in results), "atol": atol, "rtol": rtol, "stages": results}
+    """Keep the original Python API for both stage and token-probe files."""
+    from .tensor_parity import numeric_parity as compare
+    return compare(reference, candidate, atol, rtol)
+
+
+def _change_preflight(run):
+    """Read only bounded, public preflight fields. Never include full inputs or logs."""
+    import json
+    path = Path(run) / "change-evidence.jsonl"
+    if not path.is_file():
+        return []
+    items = []
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            entry = {key:item.get(key) for key in ("change","status","reason")}
+            for name,keys in (("calls",("candidate","hits","fallbacks")),
+                              ("required",("hit","parity","max_fallbacks","max_abs","max_rel")),
+                              ("parity",("passed","max_abs","max_rel"))):
+                if name in item:
+                    entry[name] = {key:item[name].get(key) for key in keys}
+            items.append(entry)
+    return items
 
 
 def report(run):
@@ -171,6 +177,28 @@ def report(run):
                   ""])
     if acceptance.get("reasons"):
         lines += ["验收阻断：" + "；".join(str(v) for v in acceptance["reasons"]), ""]
+    changes = _change_preflight(run)
+    if changes:
+        lines += ["## 算子预检", "",
+                  "以下计数来自启动前的验证程序。整网实际调用和设备执行需要单独记录。", "",
+                  "| 变更 | 状态 | 调用 | 命中 | 回退 | 最大绝对误差 | 最大相对误差 | 原因 |",
+                  "|---|---|---:|---:|---:|---:|---:|---|"]
+        for item in changes:
+            calls = item.get("calls",{})
+            error = item.get("parity",{}).get("max_abs","—")
+            lines.append(f"| {item['change']} | {item['status']} | {calls.get('candidate','—')} | "
+                         f"{calls.get('hits','—')} | {calls.get('fallbacks','—')} | "
+                         f"{error} | {item.get('parity',{}).get('max_rel','—')} | {item['reason'] or '—'} |")
+        for item in changes:
+            limits = item.get("required")
+            if limits:
+                hit = "至少命中一次" if limits["hit"] else "允许零命中"
+                fallback = limits["max_fallbacks"]
+                precision = (f"最大绝对误差 ≤ {limits['max_abs']}，最大相对误差 ≤ {limits['max_rel']}"
+                             if limits["parity"] else "不要求数值通过")
+                policy = "不限回退次数" if fallback is None else f"回退 ≤ {fallback} 次"
+                lines.extend(["", f"{item['change']} 要求{hit}，{policy}，{precision}。"])
+        lines += ["", "## 任务评测", ""]
     if result:
         score = result.get("score")
         score_text = f"{score:.3f}" if isinstance(score, (int, float)) else str(score)
@@ -187,6 +215,9 @@ def status(run):
     """Read-only status view; legacy runs are never upgraded or rewritten."""
     run = Path(run)
     value = read_json(run / "state.json")
+    changes = _change_preflight(run)
+    if changes:
+        value = {**value,"change_preflight":changes}
     acceptance_path = run / "acceptance.json"
     if acceptance_path.is_file():
         acceptance = read_json(acceptance_path)

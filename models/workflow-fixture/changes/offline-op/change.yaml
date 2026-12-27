@@ -1,0 +1,13 @@
+schema_version: 1
+platforms: [cpu-test]
+requires: []
+conflicts: []
+scope: deterministic offline replacement evidence
+verify_argv: ["${FULLNET_PYTHON}", "${PROJECT}/models/workflow-fixture/changes/offline-op/verify.py", "--output", "${RUN}/logs/offline-op-verification.json", "--run", "${RUN}"]
+verification:
+  evidence: "${RUN}/logs/offline-op-verification.json"
+  require_hit: true
+  require_parity: true
+  max_fallbacks: 0
+  max_abs: 0.0
+  max_rel: 0.0

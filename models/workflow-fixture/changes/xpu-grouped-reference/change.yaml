@@ -1,0 +1,22 @@
+schema_version: 1
+platforms: [cpu-test]
+requires: []
+conflicts: []
+scope: CPU preflight of blocked and dense MXFP8 calculations, without device inference
+verify_argv:
+  - "${FULLNET_PYTHON}"
+  - "-B"
+  - "${PROJECT}/models/workflow-fixture/changes/xpu-grouped-reference/verify.py"
+  - "--run"
+  - "${RUN}"
+  - "--xpu-root"
+  - "${XPU_KERNELS_ROOT}"
+  - "--output"
+  - "${RUN}/logs/xpu-grouped-reference.json"
+verification:
+  evidence: "${RUN}/logs/xpu-grouped-reference.json"
+  require_hit: true
+  require_parity: true
+  max_fallbacks: 0
+  max_abs: 0.0
+  max_rel: 0.0

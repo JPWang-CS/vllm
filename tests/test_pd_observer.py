@@ -252,7 +252,11 @@ def test_prepare_environment_sets_private_multiprocess_dir_and_real_cross_proces
     job = project / "runs" / "communication-job"
     (project / "src").mkdir(parents=True)
     job.mkdir(parents=True)
-    env = observer.prepare_observer_environment({}, project, job)
+    # The subprocess needs the local package and the metrics dependency.
+    import prometheus_client
+    env = observer.prepare_observer_environment({"PYTHONPATH": os.pathsep.join(
+        [str(ROOT / "src"), str(Path(prometheus_client.__file__).resolve().parent.parent)]
+    )}, project, job)
     multiproc_dir = Path(env["PROMETHEUS_MULTIPROC_DIR"])
     assert multiproc_dir.is_dir()
 

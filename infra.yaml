@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "fullnet",
+  "exports": [
+    {"id":"tensor-parity","path":"docs/tensor-parity.md","kind":"case","visibility":"local"},
+    {"id":"op-evidence","path":"docs/operator-replacement.md","kind":"case","visibility":"local"},
+    {"id":"fullnet-replace","path":".agents/skills/fullnet-replace/SKILL.md","kind":"skill","visibility":"local"},
+    {"id":"fullnet-profile","path":".agents/skills/fullnet-profile/SKILL.md","kind":"skill","visibility":"local"},
+    {"id":"pangu-training","path":"train/pangu/SKILL.md","kind":"skill","visibility":"local"}
+  ]
+}
